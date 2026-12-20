@@ -6,6 +6,7 @@ use App\Jobs\SyncVersionJob;
 use App\Models\NpsServer;
 use App\Services\Nps\NpsApiClientFactory;
 use App\Services\Sync\SyncEngine;
+use App\Support\AuthKeyPolicy;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -46,7 +47,11 @@ class ServerController extends Controller
         $validated = $request->validate([
             'name' => 'required|string|max:64',
             'api_url' => 'required|url',
-            'auth_key' => 'required|string|min:8',
+            'auth_key' => ['required', 'string', function (string $attribute, mixed $value, \Closure $fail) {
+                if ($error = AuthKeyPolicy::error((string) $value)) {
+                    $fail($error);
+                }
+            }],
             'bridge_type' => 'nullable|in:tcp,kcp',
             'bridge_port' => 'nullable|integer|min:1|max:65535',
         ]);

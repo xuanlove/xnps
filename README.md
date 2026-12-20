@@ -61,7 +61,7 @@
 ```bash
 # 以 linux_amd64 为例，其余平台见 dist/ 发布包
 tar -zxvf server-0.26.10-ext0.3.0-linux-amd64.tar.gz && cd server-0.26.10-ext0.3.0-linux-amd64
-# 编辑 conf/nps.conf（务必修改 auth_key / web_username / web_password）
+# 编辑 conf/nps.conf：设置 auth_key（>=16 位随机串，如 openssl rand -hex 24）并修改 web_username / web_password
 sudo ./xnps start        # 注册为系统服务并启动（支持 install/start/stop/restart/uninstall）
 sudo ./xnps              # 或前台运行
 ```
@@ -99,6 +99,7 @@ cd nps-admin && npm install && npm run build
 docker compose up -d --build
 # 控制台 http://localhost:8000/admin（admin@example.com / admin12345，仅开发默认值）
 # 指标 http://localhost:8000/metrics    健康检查 http://localhost:8000/healthz
+# NPS_AUTH_KEY 未设置时由 nps 容器首次启动自动生成随机密钥（保存在 nps-conf 卷）；也可显式设置 >=16 位随机值
 ```
 
 **回归压测**（`/ext` 管理面，可与基线对比）：

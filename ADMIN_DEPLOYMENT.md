@@ -656,8 +656,8 @@ docker compose logs -f init     # 迁移 + 管理员 + 纳管 nps
 ```
 
 - 服务：`db`（MySQL 8）、`nps`（Dockerfile.nps）、`init`（一次性初始化）、`admin`（:8000）、`queue`、`scheduler`。
-- 默认值均为**开发口令**：`APP_KEY`、`DB_PASSWORD`、`ADMIN_PASSWORD=admin12345`、`NPS_AUTH_KEY=xnps-docker-dev-key`；生产必须通过环境变量覆盖。
-- nps 配置位于 `nps-conf` 持久卷（`/conf`）；启动脚本用 `NPS_AUTH_KEY` / `NPS_WEB_PASSWORD` 覆盖 `nps.conf` 对应项，其余配置可 `docker compose exec nps vi /conf/nps.conf` 后重启。
+- 默认值均为**开发口令**：`APP_KEY`、`DB_PASSWORD`、`ADMIN_PASSWORD=admin12345`；生产必须通过环境变量覆盖。
+- nps 配置位于 `nps-conf` 持久卷（`/conf`）；`NPS_AUTH_KEY` 未显式设置时由 nps 容器首次启动自动生成随机密钥（写入 `/conf/.auth_key`），也可通过环境变量设置 >=16 位随机值；`NPS_WEB_PASSWORD` 同样由启动脚本覆盖，其余配置可 `docker compose exec nps vi /conf/nps.conf` 后重启。
 - 重置：`docker compose down -v`（会删除数据库与制品卷）。
 
 ## 16. systemd 单元

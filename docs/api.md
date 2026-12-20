@@ -1,6 +1,6 @@
 # web api
 
-需要开启请先去掉`nps.conf`中`auth_key`的注释并配置一个合适的密钥
+需要在`nps.conf`中配置`auth_key`（至少 16 位随机可见 ASCII 字符，例如 `openssl rand -hex 24`）；空值或已知默认弱值会拒绝启动。
 ## webAPI验证说明
 - 采用auth_key的验证方式
 - 在提交的每个请求后面附带两个参数，`auth_key` 和`timestamp`
@@ -26,16 +26,11 @@ curl --request POST \
 POST /auth/gettime
 ```
 
-## 获取服务端authKey
+## 获取服务端authKey（旧版兼容，默认禁用）
 
-如果想获取authKey，服务端提供获取authKey的接口
+`POST /auth/getauthkey` 仅允许已登录管理员或携带有效签名的请求调用；且必须配置非默认的 16 字节 `auth_crypt_key`，否则返回 `status=0`（默认配置已注释该键）。集中管理端直接持有 `auth_key`，无需调用此接口。
 
-```
-POST /auth/getauthkey
-```
-将返回加密后的authKey，采用aes cbc加密，请使用与服务端配置文件中cryptKey相同的密钥进行解密
-
-**注意：** nps配置文件中`auth_crypt_key`需为16位
+**注意：** nps配置文件中`auth_crypt_key`需为16位随机值（不要使用默认的 `1234567812345678`）
 - 解密密钥长度128
 - 偏移量与密钥相同
 - 补码方式pkcs5padding

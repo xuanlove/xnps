@@ -2,14 +2,55 @@
 #
 # xnps 容器入口（I3）：用环境变量覆盖最常用的 conf 项后启动。
 # 其余配置请挂载/编辑 /conf/nps.conf（持久化卷）。
+#
+# auth_key 安全策略（C1/C2）：禁止空值/已知默认弱值；未显式提供时自动生成随机密钥，
+# 写入 /conf/.auth_key（0644）供 compose init 容器读取并完成纳管。
 
 set -e
 
 CONF=/conf/nps.conf
+AUTH_FILE=/conf/.auth_key
+
+is_weak_key() {
+    case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+        test|test-auth-key|123|123456|12345678|1234567890|1234567812345678|password|changeme|xnps-docker-dev-key|xnps-docker-admin)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+GENERATED=0
+if [ -n "${NPS_AUTH_KEY:-}" ]; then
+    AUTH_KEY="$NPS_AUTH_KEY"
+elif [ -f "$AUTH_FILE" ] && [ -s "$AUTH_FILE" ]; then
+    AUTH_KEY=$(cat "$AUTH_FILE")
+else
+    AUTH_KEY=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    GENERATED=1
+fi
+
+# 校验长度/弱值/字符集（避免 sed 注入与配置换行）
+if [ "${#AUTH_KEY}" -lt 16 ] || is_weak_key "$AUTH_KEY"; then
+    echo "NPS_AUTH_KEY is too short (<16) or a known weak value; generate one with: openssl rand -hex 24" >&2
+    exit 1
+fi
+case "$AUTH_KEY" in
+    *[!A-Za-z0-9._~-]*)
+        echo "NPS_AUTH_KEY contains unsupported characters (use letters, digits, . _ ~ -)" >&2
+        exit 1 ;;
+esac
+
+if [ "$GENERATED" = 1 ]; then
+    printf '%s' "$AUTH_KEY" > "$AUTH_FILE"
+    chmod 644 "$AUTH_FILE"
+fi
+
 if [ -f "$CONF" ]; then
-    if [ -n "${NPS_AUTH_KEY:-}" ]; then
-        # 兼容默认模板中的注释行 #auth_key=test
-        sed -i "s|^#\{0,1\}auth_key=.*|auth_key=${NPS_AUTH_KEY}|" "$CONF"
+    # 兼容默认模板中的注释行 #auth_key= 与带空格的 auth_key = xxx
+    if grep -qE '^#?auth_key *=.*' "$CONF"; then
+        sed -i "s|^#\{0,1\}auth_key *=.*|auth_key=${AUTH_KEY}|" "$CONF"
+    else
+        printf '\nauth_key=%s\n' "$AUTH_KEY" >> "$CONF"
     fi
     if [ -n "${NPS_WEB_PASSWORD:-}" ]; then
         sed -i "s|^web_password=.*|web_password=${NPS_WEB_PASSWORD}|" "$CONF"

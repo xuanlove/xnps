@@ -43,6 +43,15 @@ func main() {
 	if err := beego.LoadAppConfig("ini", filepath.Join(common.GetRunPath(), "conf", "nps.conf")); err != nil {
 		log.Fatalln("load config file error", err.Error())
 	}
+	// C1/C2 安全基线：空/默认弱 auth_key 会让 /ext 签名可被伪造，直接拒绝启动。
+	if err := common.ValidateAuthKey(beego.AppConfig.String("auth_key")); err != nil {
+		log.Fatalf("invalid nps.conf auth_key: %v (set a random auth_key of at least %d printable ASCII characters, e.g. `openssl rand -hex 24`)", err, common.MinAuthKeyLen)
+	}
+	if cryptKey := beego.AppConfig.String("auth_crypt_key"); cryptKey != "" {
+		if err := common.ValidateAuthCryptKey(cryptKey); err != nil {
+			log.Printf("warning: invalid nps.conf auth_crypt_key: %v; legacy /auth/getauthkey is disabled", err)
+		}
+	}
 	common.InitPProfFromFile()
 	if level = beego.AppConfig.String("log_level"); level == "" {
 		level = "7"

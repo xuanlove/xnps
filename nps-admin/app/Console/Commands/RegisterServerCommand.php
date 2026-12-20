@@ -8,6 +8,7 @@ use App\Jobs\SyncVersionJob;
 use App\Models\NpsServer;
 use App\Services\Nps\NpsApiClientFactory;
 use App\Services\Sync\SyncEngine;
+use App\Support\AuthKeyPolicy;
 use Illuminate\Console\Command;
 
 /**
@@ -26,11 +27,18 @@ class RegisterServerCommand extends Command
 
     public function handle(NpsApiClientFactory $factory, SyncEngine $syncEngine): int
     {
+        $authKey = (string) $this->argument('auth_key');
+        if ($error = AuthKeyPolicy::error($authKey)) {
+            $this->error('invalid auth_key: '.$error);
+
+            return self::FAILURE;
+        }
+
         // 幂等：同名服务器重复注册时更新连接参数（compose init 可安全重跑）
         $server = NpsServer::firstOrNew(['name' => $this->argument('name')]);
         $server->fill([
             'api_url' => rtrim($this->argument('api_url'), '/'),
-            'auth_key' => $this->argument('auth_key'),
+            'auth_key' => $authKey,
             'bridge_type' => $this->option('bridge-type'),
             'bridge_port' => (int) $this->option('bridge-port'),
         ])->save();
