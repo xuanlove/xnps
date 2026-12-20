@@ -131,8 +131,8 @@ class BillingService
             return;
         }
 
-        // 已执行过动作则跳过（幂等）
-        if ($monthly->quota_action !== null && $monthly->quota_action !== 'bill') {
+        // 已成功执行过动作则跳过（幂等）；failed 允许下次采样重试
+        if (! in_array($monthly->quota_action, [null, 'bill', 'failed'], true)) {
             return;
         }
 
@@ -278,6 +278,27 @@ class BillingService
             $wallet = Wallet::firstOrCreate(['user_id' => $user->id]);
             $wallet->increment('balance_cents', $amountCents);
             $this->recordTransaction($wallet, 'recharge', $amountCents, $refType, $remark);
+
+            return $wallet->fresh();
+        });
+    }
+
+    /**
+     * 退款/冲正：外部支付已结算为 unpaid 的账单时，回补结算阶段预扣的钱包欠款
+     */
+    public function refundWallet(User $user, int $amountCents, ?string $refType = null, string $remark = ''): Wallet
+    {
+        if ($amountCents <= 0) {
+            throw new \InvalidArgumentException('amount must be positive');
+        }
+
+        return DB::transaction(function () use ($user, $amountCents, $refType, $remark) {
+            $wallet = Wallet::where('user_id', $user->id)->lockForUpdate()->first();
+            if (! $wallet) {
+                $wallet = Wallet::create(['user_id' => $user->id, 'balance_cents' => 0]);
+            }
+            $wallet->increment('balance_cents', $amountCents);
+            $this->recordTransaction($wallet, 'refund', $amountCents, $refType, $remark);
 
             return $wallet->fresh();
         });

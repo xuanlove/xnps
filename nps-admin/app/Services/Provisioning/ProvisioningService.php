@@ -117,9 +117,13 @@ class ProvisioningService
         $heldPort = null;
         if ($needsPort) {
             $port = $params['port'] ?? null;
-            // 自动分配时排除 nps 自身监听端口（AUDIT M4）
-            $reserved = $port === null ? $this->reservedPorts($server) : [];
-            $heldPort = $this->holdPort($server, $port, [], $reserved);
+            $allowRanges = [];
+            $reserved = [];
+            if ($port === null) {
+                // 自动分配时同时读取 nps 自身监听端口与 allow_ports 区间（H4）
+                [$allowRanges, $reserved] = $this->allocationPolicy($server);
+            }
+            $heldPort = $this->holdPort($server, $port, $allowRanges, $reserved);
             $params['port'] = $heldPort;
         }
 
@@ -238,27 +242,43 @@ class ProvisioningService
             throw new ProvisioningException("port {$preferred} is already allocated on server {$server->name}");
         }
 
-        // 自动分配：默认区间 10000-65535（生产应按 nps.conf allow_ports 配置）
+        // 自动分配：优先使用 nps.conf allow_ports 区间，否则默认 10000-65535
         $reserved = array_flip($reservedPorts);
         $ranges = ! empty($allowRanges) ? $allowRanges : [[10000, 65535]];
-        $candidates = [];
-        foreach ($ranges as [$min, $max]) {
-            for ($port = $min; $port <= $max; $port++) {
-                if (isset($used[$port]) || isset($reserved[$port])) {
-                    continue; // 已占用或 nps 自身监听端口
+        $available = function () use ($ranges, $used, $reserved) {
+            foreach ($ranges as [$min, $max]) {
+                for ($port = max(1, (int) $min); $port <= min(65535, (int) $max); $port++) {
+                    if (isset($used[$port]) || isset($reserved[$port])) {
+                        continue; // 已占用或 nps 自身监听端口
+                    }
+                    yield $port;
                 }
-                $candidates[] = $port;
             }
-        }
-        if (empty($candidates)) {
+        };
+
+        $span = iterator_count($available());
+        if ($span === 0) {
             throw new ProvisioningException("no available port on server {$server->name}");
         }
 
-        // 随机起点，遇到并发抢占（唯一约束冲突）继续尝试下一个候选
-        $span = count($candidates);
-        $start = random_int(0, max(0, $span - 1));
-        for ($i = 0; $i < $span; $i++) {
-            $held = $tryHold($candidates[($start + $i) % $span]);
+        // 随机起点，遇到并发抢占（唯一约束冲突）继续尝试下一个候选（不展开 55k 数组）
+        $start = random_int(0, $span - 1);
+        $i = 0;
+        foreach ($available() as $port) {
+            if ($i++ < $start) {
+                continue;
+            }
+            $held = $tryHold($port);
+            if ($held !== null) {
+                return $held;
+            }
+        }
+        $i = 0;
+        foreach ($available() as $port) {
+            if ($i++ >= $start) {
+                break;
+            }
+            $held = $tryHold($port);
             if ($held !== null) {
                 return $held;
             }
@@ -337,36 +357,80 @@ class ProvisioningService
     }
 
     /**
-     * nps 自身监听端口集合：bridge_port + /ext/config 中的端口类键
-     * （自动分配时排除，避免撞 nps 已监听端口，AUDIT M4）。
+     * 自动分配策略：返回 [allow_ports 区间, 需排除的 nps 监听端口]。
      * 读取失败不阻塞分配——run_status 回读校验仍为兜底防线。
      */
-    private function reservedPorts(NpsServer $server): array
+    private function allocationPolicy(NpsServer $server): array
     {
         $ports = [];
         if ($server->bridge_port > 0) {
             $ports[] = (int) $server->bridge_port;
         }
+        $ranges = [];
 
         try {
             $resp = $this->clientFactory->for($server)->extConfigGet();
             if ($resp->ok) {
                 $listenKeys = ['bridge_port', 'web_port', 'p2p_port', 'http_proxy_port', 'https_proxy_port'];
                 foreach ((array) ($resp->data['entries'] ?? []) as $entry) {
-                    if (in_array($entry['key'] ?? '', $listenKeys, true)) {
-                        $value = (int) ($entry['value'] ?? 0);
-                        if ($value > 0) {
-                            $ports[] = $value;
+                    $key = (string) ($entry['key'] ?? '');
+                    $value = (string) ($entry['value'] ?? '');
+                    if ($key === 'allow_ports') {
+                        $ranges = self::parseAllowPorts($value);
+                    } elseif (in_array($key, $listenKeys, true)) {
+                        $port = (int) $value;
+                        if ($port > 0) {
+                            $ports[] = $port;
                         }
                     }
                 }
             }
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::debug(
-                "reserved ports fetch failed for server {$server->id}: {$e->getMessage()}",
+                "port policy fetch failed for server {$server->id}: {$e->getMessage()}",
             );
         }
 
-        return array_values(array_unique($ports));
+        return [$ranges, array_values(array_unique($ports))];
+    }
+
+    /**
+     * 解析 nps.conf allow_ports（如 "9001-9009,10001,11000-12000"）。
+     *
+     * @return array<int, array{0:int,1:int}>
+     */
+    public static function parseAllowPorts(string $raw): array
+    {
+        $ranges = [];
+        foreach (explode(',', $raw) as $part) {
+            $part = trim($part);
+            if ($part === '') {
+                continue;
+            }
+            if (str_contains($part, '-')) {
+                [$min, $max] = array_map('trim', explode('-', $part, 2));
+                if (! ctype_digit($min) || ! ctype_digit($max)) {
+                    continue;
+                }
+                $min = (int) $min;
+                $max = (int) $max;
+                if ($min > $max) {
+                    [$min, $max] = [$max, $min];
+                }
+            } else {
+                if (! ctype_digit($part)) {
+                    continue;
+                }
+                $min = $max = (int) $part;
+            }
+            $min = max(1, $min);
+            $max = min(65535, $max);
+            if ($min <= $max) {
+                $ranges[] = [$min, $max];
+            }
+        }
+        usort($ranges, fn ($a, $b) => $a[0] <=> $b[0]);
+
+        return $ranges;
     }
 }

@@ -6,8 +6,10 @@ use App\Jobs\SendAlertWebhook;
 use App\Models\Alert;
 use App\Models\AlertSilence;
 use App\Models\Certificate;
+use App\Models\CertificateDeployment;
 use App\Models\NpsServer;
 use App\Models\User;
+use App\Services\Cert\CertificateService;
 use App\Services\Monitor\MonitoringService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -49,6 +51,69 @@ class AlertLifecycleTest extends TestCase
         $service->checkServer($server);
         $this->assertSame(Alert::STATUS_RESOLVED, $alert->fresh()->status);
         $this->assertNotNull($alert->fresh()->resolved_at);
+    }
+
+    public function test_unresolved_alert_is_not_duplicated_after_debounce_window(): void
+    {
+        config(['nps.monitor.webhook_url' => '', 'nps.monitor.alert_debounce_minutes' => 60]);
+        $server = $this->server(false);
+        Alert::create([
+            'server_id' => $server->id,
+            'type' => 'unreachable',
+            'level' => 'critical',
+            'status' => Alert::STATUS_OPEN,
+            'message' => 'still down',
+            'context' => [],
+            'created_at' => now()->subHours(2),
+        ]);
+
+        $this->assertSame(0, app(MonitoringService::class)->checkServer($server));
+        $this->assertSame(1, Alert::where('type', 'unreachable')->count());
+    }
+
+    public function test_cert_mismatch_alert_resolves_when_fingerprint_verified(): void
+    {
+        config(['nps.monitor.webhook_url' => '']);
+        $server = $this->server(true);
+        $cert = Certificate::create([
+            'name' => 'mismatch-cert',
+            'domains' => ['mismatch.example.com'],
+            'cert_pem' => "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+            'key_pem' => "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n",
+            'sha256' => str_repeat('c', 64),
+            'not_after' => now()->addDays(90),
+            'source' => 'manual',
+            'active' => true,
+        ]);
+        $sha = hash('sha256', $cert->cert_pem);
+        CertificateDeployment::create([
+            'certificate_id' => $cert->id,
+            'server_id' => $server->id,
+            'channel' => 'native',
+            'status' => 'deployed',
+            'deployed_sha256' => $sha,
+            'deployed_at' => now(),
+        ]);
+        $alert = Alert::create([
+            'server_id' => $server->id,
+            'type' => 'cert_mismatch',
+            'level' => 'warning',
+            'status' => Alert::STATUS_OPEN,
+            'message' => 'mismatch',
+            'context' => [],
+            'created_at' => now(),
+        ]);
+        Http::fake([
+            '*' => Http::response(['status' => 1, 'data' => [
+                'sha256' => $sha,
+                'cert_file' => '/conf/server.pem',
+                'key_file' => '/conf/server.key',
+            ]]),
+        ]);
+
+        $result = app(CertificateService::class)->verifyFingerprint($server);
+        $this->assertTrue($result['ok']);
+        $this->assertSame(Alert::STATUS_RESOLVED, $alert->fresh()->status);
     }
 
     public function test_silence_suppresses_new_alerts(): void
@@ -122,7 +187,7 @@ class AlertLifecycleTest extends TestCase
 
         $created = $this->postJson('/api/admin/monitor/alerts/silence', [
             'server_id' => $server->id,
-            'type' => 'cpu_high',
+            'type' => 'upgrade_failed',
             'minutes' => 30,
             'reason' => 'upgrade window',
         ])->assertCreated()->json('data');

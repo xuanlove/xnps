@@ -191,7 +191,7 @@ docker compose up -d --build
 # health: /healthz   metrics: /metrics
 ```
 
-默认账号/口令仅用于开发（`admin@example.com / admin12345`）；`NPS_AUTH_KEY` 未设置时由 nps 容器自动生成随机密钥，生产必须覆盖 APP_KEY/数据库口令/ADMIN_PASSWORD。
+`APP_KEY` 必须显式提供；`ADMIN_PASSWORD`、`NPS_AUTH_KEY`、`NPS_WEB_PASSWORD` 未设置时由容器自动生成随机值（分别在 init/nps 日志或 nps-conf 卷）；数据库口令默认值仅用于开发，生产必须覆盖。
 
 ### 6.3 systemd / 备份
 

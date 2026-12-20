@@ -137,7 +137,7 @@ class ApprovalService
 
         if (! empty($rules['max_tunnels_within_plan'])
             && $approval->type === Approval::TYPE_TUNNEL) {
-            if (! $this->withinTunnelQuota($user)) {
+            if (! $this->withinTunnelQuota($user, $approval->id)) {
                 return false;
             }
         }
@@ -146,9 +146,10 @@ class ApprovalService
     }
 
     /**
-     * 套餐隧道配额校验：现有隧道 + pending/provisioning 申请数 < plan.max_tunnels
+     * 套餐隧道配额校验：现有隧道 + 其他 pending/provisioning 申请数 < plan.max_tunnels
+     * （排除当前正在审批的申请，避免最后一个名额被自己占用而无法自动通过）
      */
-    public function withinTunnelQuota(User $user): bool
+    public function withinTunnelQuota(User $user, ?int $excludeApprovalId = null): bool
     {
         $subscription = $user->activeSubscription()->with('plan')->first();
         if (! $subscription) {
@@ -171,6 +172,7 @@ class ApprovalService
                 Approval::STATUS_APPROVED,
                 Approval::STATUS_PROVISIONING,
             ])
+            ->when($excludeApprovalId !== null, fn ($q) => $q->where('id', '!=', $excludeApprovalId))
             ->count();
 
         return ($current + $pending) < $plan->max_tunnels;

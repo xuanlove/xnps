@@ -6,10 +6,11 @@
 return [
 
     // 未显式指定时的默认渠道；生产建议 alipay 或 wechat
-    'default_channel' => env('PAYMENT_DEFAULT_CHANNEL', 'mock'),
+    'default_channel' => env('PAYMENT_DEFAULT_CHANNEL', 'alipay'),
 
-    // mock 渠道仅用于开发/联调，生产环境默认强制关闭
-    'mock_enabled' => (bool) env('PAYMENT_MOCK_ENABLED', env('APP_ENV', 'production') !== 'production'),
+    // mock 渠道仅用于开发/联调，生产环境强制关闭（即使误配 PAYMENT_MOCK_ENABLED=true）
+    'mock_enabled' => env('APP_ENV', 'production') !== 'production'
+        && (bool) env('PAYMENT_MOCK_ENABLED', env('APP_ENV', 'production') !== 'production'),
 
     // 支付二维码有效期（分钟）
     'expire_minutes' => (int) env('PAYMENT_EXPIRE_MINUTES', 30),

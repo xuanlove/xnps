@@ -54,6 +54,24 @@ class NpsApiRetryTest extends TestCase
         $this->assertSame(2, $attempts); // 1 次 + 1 次重试
     }
 
+    public function test_non_success_http_status_marks_server_unreachable(): void
+    {
+        config(['nps.http_retries' => 0]);
+        Http::fake(function ($request) {
+            if (str_contains($request->url(), '/auth/gettime')) {
+                return Http::response(['time' => time()]);
+            }
+
+            return Http::response('<html>bad request</html>', 400);
+        });
+        $server = $this->server();
+        $client = new NpsApiClient($server);
+        $response = $client->extVersion();
+
+        $this->assertFalse($response->ok);
+        $this->assertFalse((bool) $server->fresh()->is_reachable, 'HTTP 400 protocol mismatch must mark server unreachable');
+    }
+
     private function server(): NpsServer
     {
         return NpsServer::create([

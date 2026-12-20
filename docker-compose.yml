@@ -3,11 +3,11 @@
 # 用法：
 #   docker compose up -d --build
 #   docker compose logs -f admin
-#   管理控制台 http://localhost:8000/admin （默认 admin@example.com / admin12345）
+#   管理控制台 http://localhost:8000/admin （管理员邮箱默认 admin@example.com；密码见 ADMIN_PASSWORD 或 init 日志）
 #   Prometheus 指标 http://localhost:8000/metrics
 #
-# 默认口令仅用于本地开发，部署到生产前必须覆盖 APP_KEY/数据库口令/ADMIN_PASSWORD。
-# NPS_AUTH_KEY 未显式设置时由 nps 容器首次启动自动生成随机密钥（保存在 nps-conf 卷）。
+# APP_KEY 必须显式提供（见 README，可用 openssl rand -base64 32 生成）；数据库口令默认值仅用于本地开发。
+# NPS_AUTH_KEY / NPS_WEB_PASSWORD / ADMIN_PASSWORD 未显式设置时自动生成随机值（分别保存在 nps-conf 卷或 init 日志）。
 
 name: xnps
 
@@ -22,7 +22,7 @@ x-admin-image: &admin-image
 x-admin-env: &admin-env
   APP_ENV: production
   APP_DEBUG: "false"
-  APP_KEY: ${APP_KEY:-base64:BbND9ZAg8AZS5oxLNrYW4zEowNwFaYfL35SHUDDDCWU=}
+  APP_KEY: "${APP_KEY:?APP_KEY must be set (generate with openssl rand -base64 32)}"
   APP_URL: ${APP_URL:-http://localhost:8000}
   ASSET_URL: /
   LOG_CHANNEL: json
@@ -36,7 +36,7 @@ x-admin-env: &admin-env
   CACHE_STORE: database
   SESSION_DRIVER: database
   QUEUE_CONNECTION: database
-  DB_QUEUE_RETRY_AFTER: "900"
+  DB_QUEUE_RETRY_AFTER: "7200"
   NPS_REQUIRE_HTTPS: "false"
   NPS_METRICS_TOKEN: ${NPS_METRICS_TOKEN:-}
   NPS_ALERT_WEBHOOK_URL: ${NPS_ALERT_WEBHOOK_URL:-}
@@ -68,7 +68,7 @@ services:
     restart: unless-stopped
     environment:
       NPS_AUTH_KEY: ${NPS_AUTH_KEY:-}
-      NPS_WEB_PASSWORD: ${NPS_WEB_PASSWORD:-xnps-docker-admin}
+      NPS_WEB_PASSWORD: ${NPS_WEB_PASSWORD:-}
     ports:
       - "8080:8080"
       - "8024:8024"
@@ -87,7 +87,7 @@ services:
     environment:
       <<: *admin-env
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       NPS_AUTH_KEY: ${NPS_AUTH_KEY:-}
     volumes:
       - nps-conf:/conf:ro
@@ -102,7 +102,11 @@ services:
       - |
         set -e
         php artisan migrate --force
-        php artisan nps:admin "$${ADMIN_EMAIL}" --name=Admin --password="$${ADMIN_PASSWORD}"
+        if [ -n "$${ADMIN_PASSWORD:-}" ]; then
+          php artisan nps:admin "$${ADMIN_EMAIL}" --name=Admin --password="$${ADMIN_PASSWORD}"
+        else
+          php artisan nps:admin "$${ADMIN_EMAIL}" --name=Admin
+        fi
         AUTH_KEY="$${NPS_AUTH_KEY:-}"
         if [ -z "$$AUTH_KEY" ] && [ -f /conf/.auth_key ]; then
           AUTH_KEY="$$(cat /conf/.auth_key)"
@@ -143,7 +147,7 @@ services:
       - --queue=nps-sync,nps-provision,nps-upgrade,default
       - --sleep=1
       - --tries=3
-      - --timeout=900
+      - --timeout=7200
 
   scheduler:
     <<: *admin-image

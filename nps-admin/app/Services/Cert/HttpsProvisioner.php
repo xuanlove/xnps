@@ -13,13 +13,14 @@ use Illuminate\Support\Facades\Log;
  * HTTPS 首次启用编排器（DESIGN.md §7.2 / §10）
  *
  * 防管理面自锁的关键顺序（编排器保证）：
- *   1. 推证书（/ext/cert，不重启）——此时 web_open_ssl 仍为 false
+ *   1. 推证书（/ext/cert，不重启）——ApplyCert 不再修改 web_open_ssl
  *   2. 开 web_open_ssl=true（/ext/config 写 conf）
  *   3. 联动重启（/ext/restart）
  *   4. HTTPS 探活（/auth/gettime）
  *   5. 切换 server.api_url 到 https://（Laravel 侧后续调用走 TLS）
  *
- * 若顺序颠倒（先开开关后推证书），重启后 webapi 直接不可达——管理面自锁。
+ * 任一步失败都会尝试回滚 web_open_ssl=false 并恢复 HTTP 探活；若回滚也失败，
+ * 则告警并由人工带外处理（H1）。
  */
 class HttpsProvisioner
 {
@@ -39,9 +40,9 @@ class HttpsProvisioner
     {
         $steps = [];
 
-        // 1. 推证书（不重启：web_open_ssl 还是 false，HTTP 仍可用）
+        // 1. 推证书（不重启：ApplyCert 不再改 web_open_ssl，HTTP 仍可用）
         $this->certificateService->deploy($server, $certificate, 'native', false);
-        $steps[] = '1. certificate deployed (no restart)';
+        $steps[] = '1. certificate deployed (no restart; TLS still disabled)';
 
         $api = $this->clientFactory->for($server);
 
@@ -55,7 +56,11 @@ class HttpsProvisioner
         // 3. 联动重启
         $resp = $api->extRestart();
         if (! $resp->ok) {
-            throw new \RuntimeException('step 3 failed (ext/restart): '.$resp->msg);
+            // 重启未触发：尝试关闭开关，避免下一次重启时自锁
+            $rollback = $this->rollbackSsl($server, $server->api_url);
+            throw new \RuntimeException(
+                'step 3 failed (ext/restart): '.$resp->msg.'; rollback: '.($rollback ? 'ok' : 'failed'),
+            );
         }
         $steps[] = '3. restart triggered (202)';
 
@@ -63,16 +68,18 @@ class HttpsProvisioner
         $httpsUrl = $this->toHttps($server->api_url);
         $healthy = $this->waitHealthy($httpsUrl, $tlsVerify);
         if (! $healthy['ok']) {
-            // 自锁恢复路径：回滚 web_open_ssl（此时 HTTP 也可能不可用——
-            // 回滚需带外或等待 nps 重启后 HTTP 探测，记录告警由人工处理）
+            // 自锁恢复：尝试通过 HTTPS 关闭 web_open_ssl 并恢复 HTTP 探活
+            $rollback = $this->rollbackSsl($server, $httpsUrl);
             $this->alerts->raise(
                 $server,
                 'https_enable_failed',
                 'critical',
-                'HTTPS enable failed at health check: '.$healthy['error'],
-                ['https_url' => $httpsUrl, 'steps' => $steps],
+                'HTTPS enable failed at health check: '.$healthy['error'].'; rollback: '.($rollback ? 'ok' : 'failed'),
+                ['https_url' => $httpsUrl, 'steps' => $steps, 'rollback_ok' => $rollback],
             );
-            throw new \RuntimeException('step 4 failed (https health check): '.$healthy['error']);
+            throw new \RuntimeException(
+                'step 4 failed (https health check): '.$healthy['error'].'; rollback: '.($rollback ? 'ok' : 'failed'),
+            );
         }
         $steps[] = '4. https health check passed';
 
@@ -112,6 +119,38 @@ class HttpsProvisioner
     }
 
     // ------------------------------------------------------------------
+
+    /**
+     * 回滚 web_open_ssl=false 并确认 HTTP 探活恢复。
+     * 回滚时允许跳过证书校验（目标只是恢复 HTTP 管理面）。
+     */
+    private function rollbackSsl(NpsServer $server, string $url): bool
+    {
+        try {
+            $rollbackServer = clone $server;
+            $rollbackServer->api_url = $url;
+            $rollbackServer->tls_verify = false;
+            $api = $this->clientFactory->for($rollbackServer);
+            $resp = $api->extConfigSet(['web_open_ssl' => 'false'], false);
+            if (! $resp->ok) {
+                return false;
+            }
+            $restart = $api->extRestart();
+            if (! $restart->ok) {
+                return false;
+            }
+            $httpUrl = preg_replace('#^https://#i', 'http://', $url);
+
+            return $this->waitHealthy($httpUrl, false)['ok'];
+        } catch (\Throwable $e) {
+            Log::warning('https enable rollback failed', [
+                'server' => $server->name,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
 
     private function toHttps(string $apiUrl): string
     {

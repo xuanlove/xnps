@@ -106,6 +106,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate compose file
+        env:
+          APP_KEY: 'base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
         run: docker compose config >/dev/null
       - name: Build xnps image
         run: docker build -f Dockerfile.nps -t xnps/server:ci .

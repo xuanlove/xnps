@@ -9,6 +9,9 @@ import (
 // MinAuthKeyLen auth_key 最小长度（字符数），与 Laravel 侧注册校验保持一致。
 const MinAuthKeyLen = 16
 
+// MinWebPasswordLen web 管理密码最小长度。
+const MinWebPasswordLen = 8
+
 // weakSecrets 已知默认/弱密钥（小写比较）：启动校验与签名校验都会拒绝。
 var weakSecrets = map[string]bool{
 	"test":                true,
@@ -20,6 +23,9 @@ var weakSecrets = map[string]bool{
 	"1234567812345678":    true,
 	"password":            true,
 	"changeme":            true,
+	"admin":               true,
+	"admin123":            true,
+	"admin12345":          true,
 	"xnps-docker-dev-key": true,
 	"xnps-docker-admin":   true,
 }
@@ -61,6 +67,28 @@ func ValidateAuthCryptKey(key string) error {
 	}
 	if IsWeakSecret(key) {
 		return errors.New("auth_crypt_key is a known/default weak value")
+	}
+	return nil
+}
+
+// ValidateWebPassword 校验 web 管理登录密码。
+// 显式同时清空 web_username/web_password 时允许（无认证模式，仅建议内网/代理后使用）；
+// 否则密码必须 >=8 位、可见 ASCII、非默认弱值。
+func ValidateWebPassword(username, password string) error {
+	if username == "" && password == "" {
+		return nil
+	}
+	if password == "" {
+		return errors.New("web_password is empty")
+	}
+	if len(password) < MinWebPasswordLen {
+		return fmt.Errorf("web_password too short (need >= %d characters)", MinWebPasswordLen)
+	}
+	if strings.IndexFunc(password, func(r rune) bool { return r < 0x21 || r > 0x7e }) >= 0 {
+		return errors.New("web_password must contain only printable ASCII without whitespace")
+	}
+	if IsWeakSecret(password) {
+		return errors.New("web_password is a known/default weak value")
 	}
 	return nil
 }

@@ -206,7 +206,7 @@ sudo systemctl reload php8.3-fpm
 |---|---|---|
 | `nps-sync` | 版本增量、在线/流量采集、指标采集、对账 | 900s |
 | `nps-provision` | 审批开通（Saga） | 300s |
-| `nps-upgrade` | 滚动升级编排（canary/观察/回滚） | 3600s |
+| `nps-upgrade` | 滚动升级编排（canary/观察/回滚） | 7200s |
 
 `/etc/supervisor/conf.d/xnps-admin.conf`：
 
@@ -239,12 +239,12 @@ stdout_logfile_maxbytes=50MB
 stdout_logfile_backups=5
 
 [program:xnps-upgrade]
-command=/usr/bin/php /var/www/xnps-admin/artisan queue:work --queue=nps-upgrade --sleep=1 --tries=1 --timeout=3600 --max-time=7200
+command=/usr/bin/php /var/www/xnps-admin/artisan queue:work --queue=nps-upgrade --sleep=1 --tries=1 --timeout=7200 --max-time=14400
 numprocs=1
 user=www-data
 autostart=true
 autorestart=true
-stopwaitsecs=3900
+stopwaitsecs=7500
 redirect_stderr=true
 stdout_logfile=/var/log/xnps-admin/upgrade.log
 stdout_logfile_maxbytes=50MB
@@ -272,7 +272,7 @@ sudo supervisorctl status
 
 约定：
 
-- `REDIS_QUEUE_RETRY_AFTER`（或 `DB_QUEUE_RETRY_AFTER`）应大于 upgrade worker 的 `--timeout`，例如 3700 > 3600。
+- `REDIS_QUEUE_RETRY_AFTER`（或 `DB_QUEUE_RETRY_AFTER`）应大于 upgrade worker 的 `--timeout`，例如 7300 > 7200。
 - 单次升级目标数建议 ≤10 台：`UpgradeRunJob` 超时随服务器数线性增长，过大建议拆分为多个 Run。
 - 发布后执行 `php artisan queue:restart` 让 worker 加载新代码。
 
@@ -656,8 +656,8 @@ docker compose logs -f init     # 迁移 + 管理员 + 纳管 nps
 ```
 
 - 服务：`db`（MySQL 8）、`nps`（Dockerfile.nps）、`init`（一次性初始化）、`admin`（:8000）、`queue`、`scheduler`。
-- 默认值均为**开发口令**：`APP_KEY`、`DB_PASSWORD`、`ADMIN_PASSWORD=admin12345`；生产必须通过环境变量覆盖。
-- nps 配置位于 `nps-conf` 持久卷（`/conf`）；`NPS_AUTH_KEY` 未显式设置时由 nps 容器首次启动自动生成随机密钥（写入 `/conf/.auth_key`），也可通过环境变量设置 >=16 位随机值；`NPS_WEB_PASSWORD` 同样由启动脚本覆盖，其余配置可 `docker compose exec nps vi /conf/nps.conf` 后重启。
+- `APP_KEY` 必须通过环境变量提供（如 `.env` 中 `APP_KEY=base64:...`）；数据库口令默认值仅用于本地开发，生产必须覆盖；`ADMIN_PASSWORD` 未设置时由 init 自动生成并打印到 `docker compose logs init`。
+- nps 配置位于 `nps-conf` 持久卷（`/conf`）；`NPS_AUTH_KEY` 未显式设置时由 nps 容器首次启动自动生成随机密钥（写入 `/conf/.auth_key`），`NPS_WEB_PASSWORD` 未设置时自动生成并输出到 `docker compose logs nps`（写入 `/conf/.web_password`）；也可通过环境变量显式设置 >=16 位 auth_key / >=8 位 web_password，其余配置可 `docker compose exec nps vi /conf/nps.conf` 后重启。
 - 重置：`docker compose down -v`（会删除数据库与制品卷）。
 
 ## 16. systemd 单元
@@ -674,7 +674,7 @@ sudo systemctl enable --now xnps-admin-queue@nps-sync xnps-admin-queue@nps-provi
 ```
 
 - `schedule:work` 必须单实例；不要同时启用 cron `schedule:run`。
-- queue 实例名即队列名；`--timeout=900` 需与 `DB_QUEUE_RETRY_AFTER/REDIS_QUEUE_RETRY_AFTER` 匹配。
+- queue 实例名即队列名；模板默认 `--timeout=7200`（覆盖 upgrade 长任务），需与 `DB_QUEUE_RETRY_AFTER/REDIS_QUEUE_RETRY_AFTER` 匹配。
 - 与 Supervisor 二选一，不要重复拉起。
 
 ## 17. 备份与恢复

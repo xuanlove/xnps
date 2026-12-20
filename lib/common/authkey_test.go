@@ -35,6 +35,33 @@ func TestValidateAuthKey(t *testing.T) {
 	}
 }
 
+func TestValidateWebPassword(t *testing.T) {
+	if err := ValidateWebPassword("", ""); err != nil {
+		t.Fatalf("explicit no-auth mode should be allowed: %v", err)
+	}
+	for _, pair := range [][2]string{
+		{"admin", "StrongPass123!"},
+		{"ops", "Kq9vX2mN8sP4tR7w"},
+	} {
+		if err := ValidateWebPassword(pair[0], pair[1]); err != nil {
+			t.Fatalf("ValidateWebPassword(%q,%q) unexpected error: %v", pair[0], pair[1], err)
+		}
+	}
+	for _, pair := range [][2]string{
+		{"admin", ""},
+		{"admin", "123"},
+		{"admin", "admin12345"},
+		{"admin", "xnps-docker-admin"},
+		{"admin", "short"},
+		{"admin", "12345678"},
+		{"admin", "pass word"},
+	} {
+		if err := ValidateWebPassword(pair[0], pair[1]); err == nil {
+			t.Fatalf("ValidateWebPassword(%q,%q) expected error", pair[0], pair[1])
+		}
+	}
+}
+
 func TestValidateAuthCryptKey(t *testing.T) {
 	if err := ValidateAuthCryptKey("k9Q2mX7pL4vR8sT1"); err != nil {
 		t.Fatalf("unexpected error for strong crypt key: %v", err)

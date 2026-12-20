@@ -61,7 +61,7 @@
 ```bash
 # 以 linux_amd64 为例，其余平台见 dist/ 发布包
 tar -zxvf server-0.26.10-ext0.3.0-linux-amd64.tar.gz && cd server-0.26.10-ext0.3.0-linux-amd64
-# 编辑 conf/nps.conf：设置 auth_key（>=16 位随机串，如 openssl rand -hex 24）并修改 web_username / web_password
+# 编辑 conf/nps.conf：设置 auth_key（>=16 位随机串，如 openssl rand -hex 24）与 web_password（>=8 位随机串），并修改 web_username
 sudo ./xnps start        # 注册为系统服务并启动（支持 install/start/stop/restart/uninstall）
 sudo ./xnps              # 或前台运行
 ```
@@ -96,10 +96,13 @@ cd nps-admin && npm install && npm run build
 **一键开发栈（Docker Compose，含 xnps + admin + queue + scheduler + MySQL）**：
 
 ```bash
+# 首次运行先生成 .env（APP_KEY 必填；可用 openssl rand -base64 32 生成）
+printf 'APP_KEY=base64:%s\n' "$(openssl rand -base64 32)" > .env
 docker compose up -d --build
-# 控制台 http://localhost:8000/admin（admin@example.com / admin12345，仅开发默认值）
+# 控制台 http://localhost:8000/admin（管理员邮箱默认 admin@example.com；ADMIN_PASSWORD 未设置时自动生成并打印：docker compose logs init）
 # 指标 http://localhost:8000/metrics    健康检查 http://localhost:8000/healthz
-# NPS_AUTH_KEY 未设置时由 nps 容器首次启动自动生成随机密钥（保存在 nps-conf 卷）；也可显式设置 >=16 位随机值
+# NPS_AUTH_KEY / NPS_WEB_PASSWORD 未设置时由 nps 容器首次启动自动生成随机值（保存在 nps-conf 卷）；
+# nps web 登录密码会打印到 `docker compose logs nps`，也可显式设置 >=16 位 auth_key / >=8 位 web_password
 ```
 
 **回归压测**（`/ext` 管理面，可与基线对比）：

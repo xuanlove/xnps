@@ -10,7 +10,8 @@ User=www-data
 Group=www-data
 WorkingDirectory=/var/www/xnps-admin
 # 实例：nps-sync / nps-provision / nps-upgrade（可再加 default）
-ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=1 --tries=1 --timeout=900 --max-time=3600
+# 升级编排 Job 超时随服务器数增长（可达小时级），统一放宽到 7200s 以覆盖 upgrade 队列
+ExecStart=/usr/bin/php artisan queue:work --queue=%i --sleep=1 --tries=1 --timeout=7200 --max-time=14400
 Restart=always
 RestartSec=5
 # 队列超时与 retry_after 必须匹配（DB_QUEUE_RETRY_AFTER/REDIS_QUEUE_RETRY_AFTER >= timeout）

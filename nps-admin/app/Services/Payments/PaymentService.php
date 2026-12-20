@@ -42,16 +42,42 @@ class PaymentService
             $subject = "账单 {$bill->period}";
         }
 
-        $payment = Payment::create([
-            'user_id' => $user->id,
-            'bill_id' => $bill?->id,
-            'channel' => $channel,
-            'out_trade_no' => $this->outTradeNo(),
-            'subject' => $subject,
-            'amount_cents' => $amountCents,
-            'status' => Payment::STATUS_PENDING,
-            'expires_at' => now()->addMinutes((int) config('payments.expire_minutes', 30)),
-        ]);
+        // 同一账单只允许一笔有效 pending 支付（防重复下单/重复支付）
+        $payment = DB::transaction(function () use ($user, $amountCents, $channel, $subject, $billId) {
+            $bill = null;
+            if ($billId !== null) {
+                $bill = Bill::where('user_id', $user->id)->lockForUpdate()->find($billId);
+                if (! $bill) {
+                    throw new PaymentException('bill not found');
+                }
+                if ($bill->status === 'paid') {
+                    throw new PaymentException('bill already paid');
+                }
+                if ((int) $bill->total_fee_cents !== $amountCents) {
+                    throw new PaymentException('payment amount does not match bill total');
+                }
+                $exists = Payment::where('bill_id', $bill->id)
+                    ->where('status', Payment::STATUS_PENDING)
+                    ->where(function ($q) {
+                        $q->whereNull('expires_at')->orWhere('expires_at', '>', now());
+                    })
+                    ->exists();
+                if ($exists) {
+                    throw new PaymentException('bill already has a pending payment');
+                }
+            }
+
+            return Payment::create([
+                'user_id' => $user->id,
+                'bill_id' => $bill?->id,
+                'channel' => $channel,
+                'out_trade_no' => $this->outTradeNo(),
+                'subject' => $subject,
+                'amount_cents' => $amountCents,
+                'status' => Payment::STATUS_PENDING,
+                'expires_at' => now()->addMinutes((int) config('payments.expire_minutes', 30)),
+            ]);
+        });
 
         try {
             $result = $driver->create($payment);
@@ -108,26 +134,56 @@ class PaymentService
                 return false;
             }
 
+            if ($locked->bill_id !== null) {
+                $bill = Bill::where('id', $locked->bill_id)->lockForUpdate()->first();
+                if (! $bill) {
+                    return false;
+                }
+                if ($bill->status === 'paid') {
+                    // 账单已由其他支付单结清：本单不再入账，置 failed 供对账/退款处理
+                    $locked->update([
+                        'status' => Payment::STATUS_FAILED,
+                        'notify_payload' => $payload ?: null,
+                    ]);
+
+                    return false;
+                }
+                $wasUnpaid = $bill->status === 'unpaid';
+                $locked->update([
+                    'status' => Payment::STATUS_PAID,
+                    'transaction_id' => $transactionId,
+                    'notify_payload' => $payload ?: null,
+                    'paid_at' => now(),
+                ]);
+                $bill->update([
+                    'status' => 'paid',
+                    'paid_at' => now(),
+                ]);
+                // 结算阶段已预扣钱包形成欠费（unpaid）：外部支付后回补，避免双重损失
+                if ($wasUnpaid) {
+                    $this->billing->refundWallet(
+                        $locked->user,
+                        $locked->amount_cents,
+                        "payment:{$locked->id}",
+                        "bill {$bill->period} paid externally",
+                    );
+                }
+
+                return true;
+            }
+
             $locked->update([
                 'status' => Payment::STATUS_PAID,
                 'transaction_id' => $transactionId,
                 'notify_payload' => $payload ?: null,
                 'paid_at' => now(),
             ]);
-
-            if ($locked->bill_id !== null) {
-                Bill::where('id', $locked->bill_id)->update([
-                    'status' => 'paid',
-                    'paid_at' => now(),
-                ]);
-            } else {
-                $this->billing->recharge(
-                    $locked->user,
-                    $locked->amount_cents,
-                    "payment {$locked->out_trade_no}",
-                    "payment:{$locked->id}",
-                );
-            }
+            $this->billing->recharge(
+                $locked->user,
+                $locked->amount_cents,
+                "payment {$locked->out_trade_no}",
+                "payment:{$locked->id}",
+            );
 
             return true;
         });

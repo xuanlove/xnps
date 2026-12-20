@@ -211,6 +211,13 @@ func validateValue(key, val string, meta confKeyMeta) error {
 		if val != "true" && val != "false" && val != "1" && val != "0" {
 			return fmt.Errorf("%s must be true or false", key)
 		}
+	case "string":
+		// 防止通过值注入换行/控制字符，绕过白名单写入任意配置键（C3）。
+		if strings.ContainsAny(val, "\r\n") || strings.IndexFunc(val, func(r rune) bool {
+			return r < 0x20 || r == 0x7f
+		}) >= 0 {
+			return fmt.Errorf("%s must not contain newlines or control characters", key)
+		}
 	}
 	return nil
 }

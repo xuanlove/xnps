@@ -21,15 +21,22 @@ class UpgradeRunJob implements ShouldQueue
 
     public int $tries = 1;
 
+    /** 超时后由队列标记失败并触发 failed()，避免 run 永久停在 running */
+    public bool $failOnTimeout = true;
+
+    /**
+     * 单次 run 超时（秒）。必须是属性而非 timeout() 方法：
+     * Laravel Queue::createObjectPayload 只读取 $job->timeout 属性（H6）。
+     */
+    public int $timeout;
+
     public function __construct(
         public readonly int $runId,
-    ) {}
-
-    public function timeout(): int
-    {
-        $run = UpgradeRun::find($this->runId);
-
-        return 300 + (count($run?->server_ids ?? []) * 300);
+    ) {
+        $run = UpgradeRun::find($runId);
+        $servers = count($run?->server_ids ?? []);
+        $observe = $servers > 1 ? min((int) ($run?->observe_seconds ?? 900), 900) : 0;
+        $this->timeout = 300 + $servers * 300 + $observe;
     }
 
     public function handle(UpgradeOrchestrator $orchestrator): void
@@ -56,5 +63,24 @@ class UpgradeRunJob implements ShouldQueue
             ]);
             Log::error("upgrade run {$run->id} failed: {$e->getMessage()}");
         }
+    }
+
+    /**
+     * 队列最终失败/超时回调：把仍处于 running 的 run 落为 failed，避免悬挂。
+     */
+    public function failed(?\Throwable $e = null): void
+    {
+        $run = UpgradeRun::find($this->runId);
+        if (! $run || $run->status !== UpgradeRun::STATUS_RUNNING) {
+            return;
+        }
+        $run->update([
+            'status' => UpgradeRun::STATUS_FAILED,
+            'finished_at' => now(),
+            'summary' => array_merge((array) $run->summary, [
+                'error' => $e?->getMessage() ?: 'upgrade job failed or timed out',
+            ]),
+        ]);
+        Log::error("upgrade run {$run->id} failed by queue: ".($e?->getMessage() ?: 'timeout/failed'));
     }
 }

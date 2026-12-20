@@ -10,10 +10,11 @@ set -e
 
 CONF=/conf/nps.conf
 AUTH_FILE=/conf/.auth_key
+WEB_FILE=/conf/.web_password
 
 is_weak_key() {
     case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
-        test|test-auth-key|123|123456|12345678|1234567890|1234567812345678|password|changeme|xnps-docker-dev-key|xnps-docker-admin)
+        test|test-auth-key|123|123456|12345678|1234567890|1234567812345678|password|changeme|admin|admin123|admin12345|xnps-docker-dev-key|xnps-docker-admin)
             return 0 ;;
         *) return 1 ;;
     esac
@@ -45,6 +46,30 @@ if [ "$GENERATED" = 1 ]; then
     chmod 644 "$AUTH_FILE"
 fi
 
+WEB_GENERATED=0
+if [ -n "${NPS_WEB_PASSWORD:-}" ]; then
+    WEB_PASSWORD="$NPS_WEB_PASSWORD"
+elif [ -f "$WEB_FILE" ] && [ -s "$WEB_FILE" ]; then
+    WEB_PASSWORD=$(cat "$WEB_FILE")
+else
+    WEB_PASSWORD=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    WEB_GENERATED=1
+fi
+if [ "${#WEB_PASSWORD}" -lt 8 ] || is_weak_key "$WEB_PASSWORD"; then
+    echo "NPS_WEB_PASSWORD is too short (<8) or a known weak value" >&2
+    exit 1
+fi
+case "$WEB_PASSWORD" in
+    *[!A-Za-z0-9._~-]*)
+        echo "NPS_WEB_PASSWORD contains unsupported characters (use letters, digits, . _ ~ -)" >&2
+        exit 1 ;;
+esac
+if [ "$WEB_GENERATED" = 1 ]; then
+    printf '%s' "$WEB_PASSWORD" > "$WEB_FILE"
+    chmod 644 "$WEB_FILE"
+    echo "NPS_WEB_PASSWORD not set; generated nps web login password: ${WEB_PASSWORD}" >&2
+fi
+
 if [ -f "$CONF" ]; then
     # 兼容默认模板中的注释行 #auth_key= 与带空格的 auth_key = xxx
     if grep -qE '^#?auth_key *=.*' "$CONF"; then
@@ -52,8 +77,10 @@ if [ -f "$CONF" ]; then
     else
         printf '\nauth_key=%s\n' "$AUTH_KEY" >> "$CONF"
     fi
-    if [ -n "${NPS_WEB_PASSWORD:-}" ]; then
-        sed -i "s|^web_password=.*|web_password=${NPS_WEB_PASSWORD}|" "$CONF"
+    if grep -qE '^#?web_password *=.*' "$CONF"; then
+        sed -i "s|^#\{0,1\}web_password *=.*|web_password=${WEB_PASSWORD}|" "$CONF"
+    else
+        printf '\nweb_password=%s\n' "$WEB_PASSWORD" >> "$CONF"
     fi
     if [ -n "${NPS_WEB_PORT:-}" ]; then
         sed -i "s|^web_port *=.*|web_port = ${NPS_WEB_PORT}|" "$CONF"

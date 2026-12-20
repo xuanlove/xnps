@@ -136,14 +136,21 @@ class ProvisionApprovalJob implements ShouldQueue
         $client = NpsClient::where('user_id', $user->id)
             ->findOrFail($payload['client_id'] ?? 0);
 
-        // 幂等第三层：恢复路径——按 (client, mode, target, port) 精确匹配
-        //（不能只用 client+mode：自动分配端口的多个隧道申请无法区分）
-        $existing = NpsTunnel::where('server_id', $client->server_id)
+        // 幂等第三层：恢复路径——按 (client, mode, target, port) 精确匹配；
+        // 自动端口场景必须同时匹配 remark（不能仅凭 target 误认已有隧道，H5）。
+        $port = $payload['port'] ?? null;
+        $remark = (string) ($payload['remark'] ?? '');
+        $existingQuery = NpsTunnel::where('server_id', $client->server_id)
             ->where('client_id', $client->id)
             ->where('mode', $payload['mode'] ?? 'tcp')
-            ->where('target', $payload['target'] ?? '')
-            ->when(! empty($payload['port']), fn ($q) => $q->where('port', (int) $payload['port']))
-            ->orderByDesc('remote_id')->first();
+            ->where('target', $payload['target'] ?? '');
+        if (! empty($port)) {
+            $existing = (clone $existingQuery)->where('port', (int) $port)->orderByDesc('remote_id')->first();
+        } elseif ($remark !== '') {
+            $existing = (clone $existingQuery)->where('remark', $remark)->orderByDesc('remote_id')->first();
+        } else {
+            $existing = null; // 自动端口且无 remark：不猜测，避免把新申请误标为已开通
+        }
         if ($existing) {
             $this->markProvisioned($approval, $existing);
 

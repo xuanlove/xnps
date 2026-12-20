@@ -2,6 +2,7 @@
 
 namespace App\Services\Cert;
 
+use App\Models\Alert;
 use App\Models\Certificate;
 use App\Models\CertificateDeployment;
 use App\Models\NpsServer;
@@ -190,6 +191,12 @@ class CertificateService
         }
 
         $deployment->update(['verified_at' => now()]);
+
+        // 指纹恢复一致：自动解决该服务器遗留的 cert_mismatch 告警（M2）
+        Alert::where('server_id', $server->id)
+            ->where('type', 'cert_mismatch')
+            ->whereIn('status', [Alert::STATUS_OPEN, Alert::STATUS_ACKNOWLEDGED])
+            ->update(['status' => Alert::STATUS_RESOLVED, 'resolved_at' => now()]);
 
         return ['ok' => true, 'remote' => $remote, 'message' => 'fingerprint verified'];
     }

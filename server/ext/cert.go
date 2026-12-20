@@ -72,9 +72,9 @@ func safeConfPath(p, label string) (string, error) {
 // 证书激活的唯一入口：certd 部署通道与 Laravel native 通道最终都
 // 调到这里，保证单一 SoT。
 // 行为：校验证书与私钥匹配 → 原子写文件 → 更新 conf 键
-// （web_cert_file/web_key_file/web_open_ssl=true）。
-// 注意：web_open_ssl 在 beego 内存中仍是旧值，重启后生效——
-// 首次启用 HTTPS 必须"先推证书、后开开关"，顺序由集中管理端编排。
+// （web_cert_file/web_key_file）。不修改 web_open_ssl：
+// 证书预部署不应提前开启 TLS，否则任意重启都会让 HTTP 管理面不可达（H1）；
+// HTTPS 启用由集中管理端 HttpsProvisioner 在探活前显式写开关并负责回滚。
 func ApplyCert(certPem, keyPem []byte) (map[string]interface{}, error) {
 	if len(certPem) == 0 || len(keyPem) == 0 {
 		return nil, errors.New("empty cert or key pem")
@@ -106,11 +106,10 @@ func ApplyCert(certPem, keyPem []byte) (map[string]interface{}, error) {
 	if err := ioutil.WriteFile(keyPath, keyPem, 0600); err != nil {
 		return nil, err
 	}
-	// 4. 更新 conf 键并确保 TLS 开启
+	// 4. 更新 conf 中的证书路径（不开启 web_open_ssl，避免预部署即自锁）
 	entries := map[string]string{
 		"web_cert_file": certPath,
 		"web_key_file":  keyPath,
-		"web_open_ssl":  "true",
 	}
 	if _, _, err := WriteConfigEntries(entries); err != nil {
 		return nil, fmt.Errorf("write conf error: %s", err.Error())

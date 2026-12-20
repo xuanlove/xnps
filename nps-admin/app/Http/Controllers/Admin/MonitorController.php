@@ -91,10 +91,9 @@ class MonitorController extends Controller
      */
     public function silence(Request $request): JsonResponse
     {
-        $types = array_merge(Alert::SERVER_TYPES, ['cert_expiring']);
         $validated = $request->validate([
             'server_id' => 'nullable|integer|exists:nps_servers,id',
-            'type' => 'nullable|in:'.implode(',', $types),
+            'type' => 'nullable|in:'.implode(',', Alert::ALL_TYPES),
             'minutes' => 'required|integer|min:1|max:10080',
             'reason' => 'nullable|string|max:255',
         ]);

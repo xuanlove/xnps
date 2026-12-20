@@ -35,10 +35,10 @@ class AlertService
 
         $debounce = $debounceMinutes ?? (int) config('nps.monitor.alert_debounce_minutes', 60);
         if ($debounce > 0) {
+            // 同一 server+type 只要存在未解决告警就不重复创建（避免窗口过后持续故障产生大量 open 告警）
             $exists = Alert::where('server_id', $server?->id)
                 ->where('type', $type)
                 ->where('status', '!=', Alert::STATUS_RESOLVED)
-                ->where('created_at', '>', now()->subMinutes($debounce))
                 ->exists();
             if ($exists) {
                 return null;

@@ -52,6 +52,9 @@ func main() {
 			log.Printf("warning: invalid nps.conf auth_crypt_key: %v; legacy /auth/getauthkey is disabled", err)
 		}
 	}
+	if err := common.ValidateWebPassword(beego.AppConfig.String("web_username"), beego.AppConfig.String("web_password")); err != nil {
+		log.Fatalf("invalid nps.conf web_password: %v (set a strong web_password >= %d chars, or clear both web_username/web_password to explicitly disable web login)", err, common.MinWebPasswordLen)
+	}
 	common.InitPProfFromFile()
 	if level = beego.AppConfig.String("log_level"); level == "" {
 		level = "7"

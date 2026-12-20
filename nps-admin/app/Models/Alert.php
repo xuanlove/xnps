@@ -16,6 +16,12 @@ class Alert extends Model
     /** 服务器级告警类型（用于条件恢复后的自动解决） */
     public const SERVER_TYPES = ['unreachable', 'cpu_high', 'mem_high', 'disk_high', 'sync_lag', 'tunnel_down'];
 
+    /** 全部告警类型（静默/筛选等统一口径） */
+    public const ALL_TYPES = [
+        'unreachable', 'cpu_high', 'mem_high', 'disk_high', 'sync_lag', 'tunnel_down',
+        'cert_expiring', 'cert_mismatch', 'cert_renew_failed', 'https_enable_failed', 'upgrade_failed',
+    ];
+
     public $timestamps = false;
 
     protected $fillable = [

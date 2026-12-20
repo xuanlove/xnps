@@ -4,6 +4,8 @@ namespace Tests\Feature;
 
 use App\Jobs\ProvisionApprovalJob;
 use App\Models\Approval;
+use App\Models\Plan;
+use App\Models\PlanSubscription;
 use App\Models\User;
 use App\Services\Portal\ApprovalService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -44,5 +46,33 @@ class ApprovalConcurrencyTest extends TestCase
         }
 
         Queue::assertPushed(ProvisionApprovalJob::class, 1);
+    }
+
+    public function test_tunnel_quota_does_not_count_current_approval(): void
+    {
+        $user = User::factory()->create();
+        $plan = Plan::create([
+            'name' => 'quota-1',
+            'monthly_fee_cents' => 0,
+            'max_tunnels' => 1,
+            'monthly_flow_mb' => 0,
+        ]);
+        PlanSubscription::create([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'started_at' => now(),
+            'status' => 'active',
+        ]);
+        $approval = Approval::create([
+            'user_id' => $user->id,
+            'type' => Approval::TYPE_TUNNEL,
+            'payload' => ['client_id' => 1, 'mode' => 'tcp', 'target' => '127.0.0.1:80'],
+            'status' => Approval::STATUS_SUBMITTED,
+            'operation_key' => (string) Str::uuid(),
+        ]);
+
+        $service = app(ApprovalService::class);
+        $this->assertTrue($service->withinTunnelQuota($user, $approval->id), 'last slot should be usable by current approval');
+        $this->assertFalse($service->withinTunnelQuota($user), 'without exclusion, pending includes current approval');
     }
 }

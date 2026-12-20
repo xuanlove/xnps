@@ -288,7 +288,9 @@ class NpsApiClient
         }
 
         $this->audit($method, $path, $params, $json, $result, microtime(true) - $start);
-        $reachable = $result->ok || $result->statusCode !== null;
+        // 只有成功响应（2xx）或业务成功才算可达；302 签名失败 / 400 协议不匹配 / 5xx 均视为不可达（M1）
+        $reachable = $result->ok
+            || ($result->statusCode !== null && $result->statusCode >= 200 && $result->statusCode < 300);
         // 仅在可达性变化时落库（AUDIT P2-4），避免每个 API 调用都产生写放大
         if ((bool) $this->server->is_reachable !== $reachable) {
             $this->server->forceFill(['is_reachable' => $reachable])->saveQuietly();

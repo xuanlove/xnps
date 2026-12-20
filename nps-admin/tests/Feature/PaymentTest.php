@@ -3,7 +3,9 @@
 namespace Tests\Feature;
 
 use App\Models\Bill;
+use App\Models\Payment;
 use App\Models\User;
+use App\Models\Wallet;
 use App\Services\Payments\Drivers\AlipayDriver;
 use App\Services\Payments\Drivers\WechatDriver;
 use App\Services\Payments\PaymentException;
@@ -58,6 +60,92 @@ class PaymentTest extends TestCase
         $this->assertSame('paid', $bill->fresh()->status);
         $this->assertNotNull($bill->fresh()->paid_at);
         $this->assertNull($user->wallet()->first(), 'bill payment must not credit wallet');
+    }
+
+    public function test_duplicate_pending_bill_payment_is_rejected(): void
+    {
+        config(['payments.mock_enabled' => true]);
+        $user = User::factory()->create();
+        $bill = Bill::create([
+            'user_id' => $user->id,
+            'period' => '2026-10',
+            'plan_fee_cents' => 500,
+            'used_bytes' => 0,
+            'included_bytes' => 0,
+            'overage_bytes' => 0,
+            'overage_fee_cents' => 0,
+            'total_fee_cents' => 500,
+            'status' => 'pending',
+        ]);
+
+        $service = app(PaymentService::class);
+        $service->create($user, 500, 'mock', 'bill', $bill->id);
+
+        $this->expectException(PaymentException::class);
+        $service->create($user, 500, 'mock', 'bill', $bill->id);
+    }
+
+    public function test_paying_unpaid_bill_offsets_settlement_wallet_debit(): void
+    {
+        config(['payments.mock_enabled' => true]);
+        $user = User::factory()->create();
+        $bill = Bill::create([
+            'user_id' => $user->id,
+            'period' => '2026-11',
+            'plan_fee_cents' => 800,
+            'used_bytes' => 0,
+            'included_bytes' => 0,
+            'overage_bytes' => 0,
+            'overage_fee_cents' => 0,
+            'total_fee_cents' => 800,
+            'status' => 'unpaid',
+        ]);
+        $wallet = Wallet::create(['user_id' => $user->id, 'balance_cents' => -800]);
+
+        $service = app(PaymentService::class);
+        $payment = $service->create($user, 800, 'mock', 'bill', $bill->id);
+        $this->assertTrue($service->markPaid($payment, 'MOCK-UNPAID'));
+
+        $this->assertSame('paid', $bill->fresh()->status);
+        $this->assertSame(0, (int) $wallet->fresh()->balance_cents);
+        $this->assertDatabaseHas('wallet_transactions', [
+            'wallet_id' => $wallet->id,
+            'type' => 'refund',
+            'amount_cents' => 800,
+        ]);
+    }
+
+    public function test_second_payment_for_already_paid_bill_is_failed_not_paid(): void
+    {
+        config(['payments.mock_enabled' => true]);
+        $user = User::factory()->create();
+        $bill = Bill::create([
+            'user_id' => $user->id,
+            'period' => '2026-12',
+            'plan_fee_cents' => 300,
+            'used_bytes' => 0,
+            'included_bytes' => 0,
+            'overage_bytes' => 0,
+            'overage_fee_cents' => 0,
+            'total_fee_cents' => 300,
+            'status' => 'unpaid',
+        ]);
+        $service = app(PaymentService::class);
+        $first = $service->create($user, 300, 'mock', 'bill', $bill->id);
+        $second = Payment::create([
+            'user_id' => $user->id,
+            'bill_id' => $bill->id,
+            'channel' => 'mock',
+            'out_trade_no' => 'XN-RACE-2',
+            'subject' => 'bill',
+            'amount_cents' => 300,
+            'status' => Payment::STATUS_PENDING,
+        ]);
+
+        $this->assertTrue($service->markPaid($first, 'MOCK-1'));
+        $this->assertFalse($service->markPaid($second, 'MOCK-2'));
+        $this->assertSame(Payment::STATUS_FAILED, $second->fresh()->status);
+        $this->assertSame('paid', $bill->fresh()->status);
     }
 
     public function test_alipay_notify_signature_and_amount_validation(): void
