@@ -82,6 +82,7 @@ Route::prefix('admin')
 
         // 证书子系统（DESIGN.md §7，阶段 3）
         Route::get('/certificates', [CertificateController::class, 'index']);
+        Route::get('/certificates/operations/{operation}', [CertificateController::class, 'operation']);
         Route::post('/certificates', [CertificateController::class, 'store']);
         Route::post('/certificates/issue', [CertificateController::class, 'issue']);
         Route::post('/certificates/verify-all', [CertificateController::class, 'verifyAll']);

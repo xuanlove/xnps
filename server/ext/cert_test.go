@@ -13,7 +13,14 @@ func TestSafeConfPath(t *testing.T) {
 		t.Fatalf("conf path should be allowed: %v", err)
 	}
 
-	for _, p := range []string{"/etc/passwd", "../../etc/passwd", filepath.Join(common.GetRunPath(), "web", "x.pem")} {
+	for _, p := range []string{
+		"/etc/passwd",
+		"../../etc/passwd",
+		filepath.Join(common.GetRunPath(), "web", "x.pem"),
+		filepath.Join(common.GetRunPath(), "conf", "nps.conf"),
+		filepath.Join(common.GetRunPath(), "conf", "clients.json"),
+		filepath.Join(common.GetRunPath(), "conf", "tasks.json"),
+	} {
 		if _, err := safeConfPath(p, "web_cert_file"); err == nil {
 			t.Fatalf("path %s should be rejected", p)
 		}

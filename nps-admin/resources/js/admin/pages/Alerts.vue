@@ -108,7 +108,10 @@ import api, { errorMessage } from '../api';
 import Pagination from '../components/Pagination.vue';
 import { timeAgo } from '../utils';
 
-const types = ['unreachable', 'cpu_high', 'mem_high', 'sync_lag', 'tunnel_down', 'cert_expiring', 'cert_mismatch', 'upgrade_failed'];
+const types = [
+    'unreachable', 'cpu_high', 'mem_high', 'disk_high', 'sync_lag', 'tunnel_down',
+    'cert_expiring', 'cert_mismatch', 'cert_renew_failed', 'https_enable_failed', 'upgrade_failed',
+];
 const alerts = ref([]);
 const servers = ref([]);
 const page = ref(1);

@@ -14,9 +14,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
- * 流量采集 Job（DESIGN.md §6.1：每 5min 一片，16 分片轮转）
- *
- * 分片号由时间取模推导（全局同步轮转），无需持久化状态。
+ * 流量采集 Job（M5）：每 5min 采集全部 shard，保证每个 client 5min 内完成一次采样。
  * 一次性任务，由 schedule:work 派发；ShouldBeUnique 防叠加。
  */
 class SyncFlowJob implements ShouldQueue, ShouldBeUnique
@@ -45,19 +43,27 @@ class SyncFlowJob implements ShouldQueue, ShouldBeUnique
             return;
         }
 
-        $total = (int) config('nps.flow_shards');
-        // 全局轮转分片：所有服务器同一时刻采同一片，错峰由 dispatch jitter 承担
-        $shard = (int) floor(time() / (int) config('nps.flow_interval')) % $total;
+        $total = max(1, (int) config('nps.flow_shards', 16));
 
         // 防重叠执行（AUDIT M2）：唯一锁 TTL 到期或手工派发时，
         // 缓存锁保证同一服务器不会并发写计费基线（基线必须串行采样）
-        $interval = (int) config('nps.flow_interval');
-        $lock = Cache::lock("nps-flow:{$this->serverId}", max(60, $interval - 60));
+        $lock = Cache::lock("nps-flow:{$this->serverId}", 600);
         try {
             if ($lock->get()) {
                 try {
-                    $result = $syncEngine->syncFlow($server, $shard, $total);
-                    Log::debug("nps flow [{$server->name}] {$result}");
+                    $ok = 0;
+                    $failed = 0;
+                    for ($shard = 0; $shard < $total; $shard++) {
+                        try {
+                            $result = $syncEngine->syncFlow($server, $shard, $total);
+                            $ok++;
+                            Log::debug("nps flow [{$server->name}] {$result}");
+                        } catch (\Throwable $e) {
+                            $failed++;
+                            Log::warning("nps flow [{$server->name}] shard {$shard}/{$total} failed: {$e->getMessage()}");
+                        }
+                    }
+                    Log::debug("nps flow [{$server->name}] all shards done: ok={$ok} failed={$failed}");
                 } finally {
                     $lock->release();
                 }

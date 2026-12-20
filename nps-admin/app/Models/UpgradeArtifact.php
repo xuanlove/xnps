@@ -37,7 +37,13 @@ class UpgradeArtifact extends Model
 
     public function downloadUrl(): string
     {
-        // 路径参数形式，与路由 /api/artifacts/{id}/download/{token} 一致
-        return rtrim(config('app.url'), '/')."/api/artifacts/{$this->id}/download/{$this->download_token}";
+        // 路径参数形式，与路由 /api/artifacts/{id}/download/{token} 一致；
+        // 优先使用 nps 侧可达的独立基址（M12），否则回退 APP_URL
+        $base = (string) config('nps.artifact_download_base_url');
+        if ($base === '') {
+            $base = (string) config('app.url');
+        }
+
+        return rtrim($base, '/')."/api/artifacts/{$this->id}/download/{$this->download_token}";
     }
 }

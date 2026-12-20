@@ -160,11 +160,11 @@ sudo -u www-data php artisan migrate --force
 sudo -u www-data php artisan nps:admin admin@example.com
 # 输出自动生成的密码（或显式指定：--password='...'）
 
-# 可选：CLI 注册服务器（探活 + 首次全量对账，适合 10 万级冷启动）
+# 可选：CLI 注册服务器（探活 + 派发首次对账；--sync 可同步执行）
 sudo -u www-data php artisan nps:register edge-1 http://10.0.0.11:8080 <auth_key>
 ```
 
-> 首次全量对账为同步执行：10 万级 client/20 万 tunnel 实测约 7 分钟。**大实例请用 CLI 注册**（CLI 无 Web 超时限制），或在 Nginx/PHP-FPM 放宽超时（见 §5）。
+> 首次全量对账默认异步入队（需 queue worker 运行）；小实例/调试可加 `--sync` 同步执行。Web 注册与手动同步同样默认异步入队，避免大实例请求超时。
 
 ### 3.6 前端资源
 
@@ -463,7 +463,7 @@ NPS_SLOW_QUERY_MS=500
 ## 10. 版本升级（制品库）
 
 1. 上传制品：版本号必须为 `{core}-ext{ext}`（如 `0.26.10-ext0.3.0`），字符限 `[A-Za-z0-9._-]`，≤256MB。
-2. 制品下载 URL 的 token 默认 **7 天过期**（`nps.artifact_token_days`），可在控制台轮换；下载文件流式输出。
+2. 制品下载 URL 的 token 默认 **7 天过期**（`nps.artifact_token_days`），可在控制台轮换；下载文件流式输出。下载基址可用 `NPS_ARTIFACT_BASE_URL` 单独配置（必须是 nps 主机/容器可达的 HTTPS 地址；为空回退 `APP_URL`，本地 Compose 的 `http://localhost:8000` 不能用于升级）。
 3. nps 侧 `url` 模式仅允许 **HTTPS**、禁止重定向；默认拒绝内网/回环地址。若制品库在内网，需在 nps.conf 显式配置白名单：
    ```ini
    upgrade_allowed_hosts=artifacts.example.com,10.0.0.5

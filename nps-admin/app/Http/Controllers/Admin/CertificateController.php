@@ -3,13 +3,16 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\CertificateOperationJob;
 use App\Models\Certificate;
 use App\Models\NpsServer;
 use App\Services\Cert\CertificateService;
 use App\Services\Cert\HttpsProvisioner;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * 证书管理（DESIGN.md §7）：上传 / 部署 / HTTPS 启用 / 轮换 / 对账
@@ -69,13 +72,23 @@ class CertificateController extends Controller
             ? NpsServer::find($validated['server_id'])
             : null;
 
-        try {
-            $cert = $service->issueAcme($validated['domains'], $server, $validated['mode']);
-        } catch (\Throwable $e) {
-            return response()->json(['error' => $e->getMessage()], 502);
+        if ($request->boolean('sync')) {
+            try {
+                $cert = $service->issueAcme($validated['domains'], $server, $validated['mode']);
+            } catch (\Throwable $e) {
+                return response()->json(['error' => $e->getMessage()], 502);
+            }
+
+            return response()->json(['data' => $cert], 201);
         }
 
-        return response()->json(['data' => $cert], 201);
+        $operationId = $this->queueOperation('issue', [
+            'domains' => $validated['domains'],
+            'mode' => $validated['mode'],
+            'server_id' => $server?->id,
+        ]);
+
+        return response()->json(['data' => ['operation_id' => $operationId, 'status' => 'queued']], 202);
     }
 
     /**
@@ -111,27 +124,75 @@ class CertificateController extends Controller
             ]);
         }
 
-        try {
-            $result = $provisioner->enable($server, $certificate, $tlsVerify);
-        } catch (\Throwable $e) {
-            return response()->json(['error' => $e->getMessage()], 502);
+        if ($request->boolean('sync')) {
+            try {
+                $result = $provisioner->enable($server, $certificate, $tlsVerify);
+            } catch (\Throwable $e) {
+                return response()->json(['error' => $e->getMessage()], 502);
+            }
+
+            return response()->json(['data' => $result]);
         }
 
-        return response()->json(['data' => $result]);
+        $operationId = $this->queueOperation('enable_https', [
+            'server_id' => $server->id,
+            'certificate_id' => $certificate->id,
+            'tls_verify' => $tlsVerify,
+        ]);
+
+        return response()->json(['data' => ['operation_id' => $operationId, 'status' => 'queued']], 202);
     }
 
     /**
      * 证书轮换（已启用 HTTPS）：部署 + 重启 + 指纹核验
      */
-    public function rotate(Certificate $certificate, NpsServer $server, HttpsProvisioner $provisioner): JsonResponse
+    public function rotate(Request $request, Certificate $certificate, NpsServer $server, HttpsProvisioner $provisioner): JsonResponse
     {
-        try {
-            $result = $provisioner->rotate($server, $certificate);
-        } catch (\Throwable $e) {
-            return response()->json(['error' => $e->getMessage()], 502);
+        if ($request->boolean('sync')) {
+            try {
+                $result = $provisioner->rotate($server, $certificate);
+            } catch (\Throwable $e) {
+                return response()->json(['error' => $e->getMessage()], 502);
+            }
+
+            return response()->json(['data' => $result]);
         }
 
-        return response()->json(['data' => $result]);
+        $operationId = $this->queueOperation('rotate', [
+            'server_id' => $server->id,
+            'certificate_id' => $certificate->id,
+        ]);
+
+        return response()->json(['data' => ['operation_id' => $operationId, 'status' => 'queued']], 202);
+    }
+
+    /**
+     * 查询异步证书操作状态（M3）
+     */
+    public function operation(string $operation): JsonResponse
+    {
+        if (preg_match('/^[A-Za-z0-9-]{8,64}$/', $operation) !== 1) {
+            return response()->json(['error' => 'invalid operation id'], 422);
+        }
+        $status = CertificateOperationJob::status($operation);
+        if ($status === null) {
+            return response()->json(['error' => 'operation not found'], 404);
+        }
+
+        return response()->json(['data' => $status]);
+    }
+
+    private function queueOperation(string $action, array $payload): string
+    {
+        $operationId = (string) Str::uuid();
+        Cache::put(CertificateOperationJob::cacheKey($operationId), [
+            'status' => 'queued',
+            'action' => $action,
+            'created_at' => now()->toIso8601String(),
+        ], now()->addHour());
+        CertificateOperationJob::dispatch($operationId, $action, $payload)->onQueue('nps-provision');
+
+        return $operationId;
     }
 
     /**

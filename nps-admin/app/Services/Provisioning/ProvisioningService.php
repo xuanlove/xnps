@@ -51,6 +51,8 @@ class ProvisioningService
             ->where('vkey', $vkey)->first();
 
         if (! $client) {
+            // 远端已创建但镜像回读失败：尽力补偿删除远端 client，避免孤儿资源
+            $this->compensateClient($server, $vkey);
             throw new ProvisioningException('client created on nps but mirror not found after sync', ['vkey' => $vkey]);
         }
 
@@ -317,21 +319,33 @@ class ProvisioningService
     }
 
     /**
-     * 补偿：删除远端半成品隧道（按端口定位）+ 释放端口预占
+     * 补偿：删除远端半成品隧道（按端口分页定位）+ 释放端口预占
      */
     private function compensateTunnel(NpsServer $server, ?int $port): void
     {
         try {
             if ($port !== null) {
                 $api = $this->clientFactory->for($server);
-                // 按端口找远端隧道删除（镜像可能尚未同步）
-                $resp = $api->extList('tunnel', 0, 1000);
-                if ($resp->ok) {
+                $cursor = 0;
+                for ($page = 0; $page < 200; $page++) {
+                    $resp = $api->extList('tunnel', $cursor, 500);
+                    if (! $resp->ok) {
+                        break;
+                    }
                     $data = (array) $resp->data;
+                    $found = false;
                     foreach ((array) ($data['items'] ?? []) as $item) {
                         if ((int) ($item['port'] ?? -1) === $port) {
                             $api->delTunnel((int) $item['id']);
+                            $found = true;
                         }
+                    }
+                    if ($found) {
+                        break;
+                    }
+                    $cursor = (int) ($data['next_cursor'] ?? 0);
+                    if ($cursor <= 0) {
+                        break;
                     }
                 }
                 PortAllocation::where('server_id', $server->id)
@@ -342,6 +356,38 @@ class ProvisioningService
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::error('tunnel compensation failed: '.$e->getMessage(), [
                 'server' => $server->id, 'port' => $port,
+            ]);
+        }
+    }
+
+    /**
+     * 补偿：删除远端半成品 client（按 vkey 分页定位）
+     */
+    private function compensateClient(NpsServer $server, string $vkey): void
+    {
+        try {
+            $api = $this->clientFactory->for($server);
+            $cursor = 0;
+            for ($page = 0; $page < 200; $page++) {
+                $resp = $api->extList('client', $cursor, 500);
+                if (! $resp->ok) {
+                    return;
+                }
+                $data = (array) $resp->data;
+                foreach ((array) ($data['items'] ?? []) as $item) {
+                    if ((string) ($item['verify_key'] ?? '') === $vkey) {
+                        $api->delClient((int) $item['id']);
+                        return;
+                    }
+                }
+                $cursor = (int) ($data['next_cursor'] ?? 0);
+                if ($cursor <= 0) {
+                    return;
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::error('client compensation failed: '.$e->getMessage(), [
+                'server' => $server->id, 'vkey' => $vkey,
             ]);
         }
     }

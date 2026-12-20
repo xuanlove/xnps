@@ -64,6 +64,15 @@ func safeConfPath(p, label string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("%s must be under %s", label, confDir)
 	}
+	// 仅允许证书/私钥文件，避免通过 web_cert_file 覆盖 nps.conf/clients.json 等关键文件（M6）
+	switch strings.ToLower(filepath.Ext(abs)) {
+	case ".pem", ".crt", ".cer", ".key":
+	default:
+		return "", fmt.Errorf("%s must be a certificate/key file (.pem/.crt/.cer/.key)", label)
+	}
+	if fi, err := os.Lstat(abs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%s must not be a symlink", label)
+	}
 
 	return abs, nil
 }

@@ -202,6 +202,8 @@ class PaymentTest extends TestCase
             'out_trade_no' => 'XN20260101000000ABCDEFGH',
             'transaction_id' => '4200001',
             'trade_state' => 'SUCCESS',
+            'mchid' => 'mch-1',
+            'appid' => 'wx-app',
             'amount' => ['total' => 2500, 'currency' => 'CNY'],
         ]);
         $nonce = 'abcdefghijkl';
@@ -210,6 +212,7 @@ class PaymentTest extends TestCase
         $cipher = openssl_encrypt($plain, 'aes-256-gcm', $apiKey, OPENSSL_RAW_DATA, $nonce, $tag, $aad);
         $body = json_encode([
             'id' => 'evt-1',
+            'event_type' => 'TRANSACTION.SUCCESS',
             'resource' => [
                 'ciphertext' => base64_encode($cipher.$tag),
                 'nonce' => $nonce,

@@ -24,7 +24,7 @@ class PortalController extends Controller
     {
         return response()->json([
             'data' => $request->user()->npsClients()
-                ->with('server:id,name,api_url,bridge_type,bridge_port', 'tunnels')
+                ->with('server:id,name,bridge_type,bridge_port', 'tunnels')
                 ->orderBy('id')
                 ->get(),
         ]);
@@ -36,16 +36,27 @@ class PortalController extends Controller
     public function clientShow(Request $request, NpsClient $client): JsonResponse
     {
         $this->authorize('view', $client);
-        $client->load('server:id,name,api_url,bridge_type,bridge_port', 'tunnels', 'hosts');
+        $client->load('server', 'tunnels', 'hosts');
+
+        $bridgeHost = (string) config('nps.public_bridge_host');
+        if ($bridgeHost === '') {
+            $bridgeHost = parse_url((string) $client->server?->api_url, PHP_URL_HOST)
+                ?: (string) ($client->server?->name ?? '');
+        }
+        $bridgePort = (int) ($client->server?->bridge_port ?? 8024);
+        // 不向门户暴露内部 api_url（M7）
+        if ($client->server) {
+            $client->setRelation('server', $client->server->only(['id', 'name', 'bridge_type', 'bridge_port']));
+        }
 
         return response()->json([
             'data' => $client,
             'npc_setup' => [
-                'install' => 'curl -sL https://ehang.io/nps/install | sh',
+                'install' => (string) config('nps.npc_install_url'),
                 'run' => sprintf(
                     'npc -server=%s:%d -vkey=%s',
-                    parse_url($client->server->api_url, PHP_URL_HOST) ?? $client->server->api_url,
-                    $client->server->bridge_port,
+                    $bridgeHost,
+                    $bridgePort,
                     $client->vkey,
                 ),
             ],
@@ -64,15 +75,16 @@ class PortalController extends Controller
             'compress' => 'nullable|boolean',
         ]);
 
-        // 默认第一台 active 服务器
-        $serverId = $validated['server_id']
-            ?? NpsServer::where('status', 'active')->value('id');
-        if (! $serverId) {
+        // 默认第一台 active 服务器；显式指定时也必须是 active（M7）
+        $server = ! empty($validated['server_id'])
+            ? NpsServer::where('status', 'active')->find($validated['server_id'])
+            : NpsServer::where('status', 'active')->orderBy('id')->first();
+        if (! $server) {
             return response()->json(['error' => 'no active nps server available'], 422);
         }
 
         $approval = $approvalService->submit($request->user(), Approval::TYPE_CLIENT, [
-            'server_id' => (int) $serverId,
+            'server_id' => (int) $server->id,
             'remark' => $validated['remark'] ?? '',
             'crypt' => ! empty($validated['crypt']),
             'compress' => ! empty($validated['compress']),
@@ -87,6 +99,9 @@ class PortalController extends Controller
     public function requestTunnel(Request $request, NpsClient $client, ApprovalService $approvalService): JsonResponse
     {
         $this->authorize('manage', $client);
+        if (! $client->server?->isActive()) {
+            return response()->json(['error' => 'server is disabled'], 422);
+        }
 
         $validated = $request->validate([
             'mode' => 'required|in:tcp,udp,socks5,httpProxy,secret,p2p',

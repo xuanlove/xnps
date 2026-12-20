@@ -39,7 +39,7 @@ class CertificateService
     {
         $meta = $this->validateAndParse($certPem, $keyPem);
 
-        return Certificate::create([
+        $cert = Certificate::create([
             'name' => $name,
             'domains' => $meta['domains'],
             'cert_pem' => $certPem,
@@ -49,6 +49,9 @@ class CertificateService
             'source' => 'manual',
             'active' => true,
         ]);
+        $this->deactivateSuperseded($cert);
+
+        return $cert;
     }
 
     /**
@@ -56,14 +59,14 @@ class CertificateService
      *
      * @param  string|null  $mode  certd|builtin（空=config nps.acme.mode）
      */
-    public function issueAcme(array $domains, ?NpsServer $server = null, ?string $mode = null): Certificate
+    public function issueAcme(array $domains, ?NpsServer $server = null, ?string $mode = null, bool $deactivateSuperseded = true): Certificate
     {
         $provider = app(AcmeProvider::class);
         [$certPem, $keyPem] = $provider->issue($domains, $server, $mode);
         $meta = $this->validateAndParse($certPem, $keyPem);
         $mode = $mode ?? (string) config('nps.acme.mode');
 
-        return Certificate::create([
+        $cert = Certificate::create([
             'name' => implode(',', $domains),
             'domains' => $domains,
             'cert_pem' => $certPem,
@@ -73,6 +76,11 @@ class CertificateService
             'source' => $mode === 'builtin' ? 'acme-builtin' : 'acme',
             'active' => true,
         ]);
+        if ($deactivateSuperseded) {
+            $this->deactivateSuperseded($cert);
+        }
+
+        return $cert;
     }
 
     /**
@@ -129,22 +137,23 @@ class CertificateService
      */
     public function deploy(NpsServer $server, Certificate $certificate, string $channel = 'native', bool $autoRestart = false): CertificateDeployment
     {
-        $deployment = CertificateDeployment::updateOrCreate(
-            ['server_id' => $server->id],
-            [
-                'certificate_id' => $certificate->id,
-                'channel' => $channel,
-                'status' => 'pending',
-                'error' => null,
-            ],
-        );
+        // 部署记录追加式历史（M4）：每次部署新增一行，保留历史；最新成功记录用于指纹对账
+        $deployment = CertificateDeployment::create([
+            'server_id' => $server->id,
+            'certificate_id' => $certificate->id,
+            'channel' => $channel,
+            'status' => 'pending',
+            'error' => null,
+        ]);
 
         try {
             $deployer = $channel === 'certd' ? $this->certdChannel : $this->nativeChannel;
             $result = $deployer->deploy($server, $certificate->cert_pem, $certificate->key_pem, $autoRestart);
+            // certd 异步流水线仅触发成功，实际生效由指纹对账确认
+            $status = ($channel === 'certd' && ! empty($result['note'])) ? 'triggered' : 'deployed';
 
             $deployment->update([
-                'status' => 'deployed',
+                'status' => $status,
                 'deployed_sha256' => $result['sha256'] ?? $certificate->sha256,
                 'deployed_at' => now(),
                 'error' => null,
@@ -178,8 +187,11 @@ class CertificateService
         $remote = (array) $resp->data;
         $remoteSha = (string) ($remote['sha256'] ?? '');
 
-        $deployment = CertificateDeployment::where('server_id', $server->id)->first();
-        if (! $deployment || $deployment->status !== 'deployed') {
+        $deployment = CertificateDeployment::where('server_id', $server->id)
+            ->whereIn('status', ['deployed', 'triggered'])
+            ->orderByDesc('id')
+            ->first();
+        if (! $deployment) {
             return ['ok' => false, 'remote' => $remote, 'message' => 'no deployed certificate record for this server'];
         }
 
@@ -190,7 +202,7 @@ class CertificateService
             )];
         }
 
-        $deployment->update(['verified_at' => now()]);
+        $deployment->update(['status' => 'deployed', 'verified_at' => now()]);
 
         // 指纹恢复一致：自动解决该服务器遗留的 cert_mismatch 告警（M2）
         Alert::where('server_id', $server->id)
@@ -273,9 +285,9 @@ class CertificateService
             $server = $this->renewalServer($cert, $mode);
 
             try {
-                $new = $this->issueAcme((array) $cert->domains, $server, $mode);
+                // 续期期间保留旧证书 active，待新证书全部部署成功后再停用（M4）
+                $new = $this->issueAcme((array) $cert->domains, $server, $mode, false);
                 $stats['renewed']++;
-                $cert->update(['active' => false]);
                 Log::info("certificate renewed: #{$cert->id} -> #{$new->id} ({$mode})");
             } catch (\Throwable $e) {
                 $stats['failed']++;
@@ -284,8 +296,13 @@ class CertificateService
                 continue;
             }
 
-            // 按原部署记录滚动替换（autoRestart=true 使新证书生效）
-            $deployments = CertificateDeployment::where('certificate_id', $cert->id)->with('server')->get();
+            // 按原部署记录滚动替换（每个服务器取最新一条部署记录）
+            $deployments = CertificateDeployment::where('certificate_id', $cert->id)
+                ->with('server')
+                ->orderByDesc('id')
+                ->get()
+                ->unique('server_id');
+            $allDeployed = true;
             foreach ($deployments as $deployment) {
                 $target = $deployment->server;
                 if (! $target || ! $target->isActive()) {
@@ -296,6 +313,7 @@ class CertificateService
                     $this->deploy($target, $new, $deployment->channel ?: 'native', true);
                     $stats['deployed']++;
                 } catch (\Throwable $e) {
+                    $allDeployed = false;
                     $stats['failed']++;
                     $this->raiseRenewAlert($target, $new, 'certificate redeploy failed: '.$e->getMessage(), [
                         'error' => $e->getMessage(),
@@ -304,9 +322,30 @@ class CertificateService
                     Log::error("certificate redeploy failed #{$new->id} on server {$target->id}: {$e->getMessage()}");
                 }
             }
+            if ($allDeployed) {
+                $cert->update(['active' => false]);
+            } else {
+                Log::warning("certificate renew partial: #{$cert->id} kept active because redeploy failed");
+            }
         }
 
         return $stats;
+    }
+
+    /**
+     * 新证书生效后停用同域名的旧 active 证书，保证每个域名集合仅一张 active。
+     */
+    private function deactivateSuperseded(Certificate $cert): void
+    {
+        $domains = (array) $cert->domains;
+        Certificate::where('active', true)
+            ->where('id', '!=', $cert->id)
+            ->get()
+            ->each(function (Certificate $other) use ($domains) {
+                if ($this->sameDomains((array) $other->domains, $domains)) {
+                    $other->update(['active' => false]);
+                }
+            });
     }
 
     private function hasNewerCertificate(Certificate $cert): bool

@@ -56,7 +56,7 @@ class HttpsEnableDefaultTest extends TestCase
                 });
         });
 
-        $this->postJson("/api/admin/certificates/{$certificate->id}/enable-https/{$server->id}")
+        $this->postJson("/api/admin/certificates/{$certificate->id}/enable-https/{$server->id}", ['sync' => true])
             ->assertOk();
 
         $this->assertTrue($captured, 'tls_verify must default to true');
@@ -79,6 +79,7 @@ class HttpsEnableDefaultTest extends TestCase
 
         $this->postJson("/api/admin/certificates/{$certificate->id}/enable-https/{$server->id}", [
             'tls_verify' => false,
+            'sync' => true,
         ])->assertOk();
 
         $this->assertFalse($captured);

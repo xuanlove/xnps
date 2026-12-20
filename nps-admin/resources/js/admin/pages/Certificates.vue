@@ -200,6 +200,17 @@ async function upload() {
     }
 }
 
+async function waitOperation(operationId) {
+    for (let i = 0; i < 400; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const { data } = await api.get(`/admin/certificates/operations/${operationId}`);
+        const op = data.data || {};
+        if (op.status === 'succeeded') return op;
+        if (op.status === 'failed') throw new Error(op.error || '操作失败');
+    }
+    throw new Error('操作超时，请稍后在证书列表确认结果');
+}
+
 async function issue() {
     saving.value = true;
     error.value = '';
@@ -211,8 +222,16 @@ async function issue() {
             mode: issueForm.mode,
             server_id: issueForm.server_id || undefined,
         });
-        issueOpen.value = false;
-        notice.value = `已签发：${data.data.name}（到期 ${formatDate(data.data.not_after)}）`;
+        if (data.data?.operation_id) {
+            notice.value = '签发中，请稍候…';
+            const op = await waitOperation(data.data.operation_id);
+            const cert = op.data || {};
+            issueOpen.value = false;
+            notice.value = `已签发：${cert.name || domains.join(',')}（到期 ${formatDate(cert.not_after)}）`;
+        } else {
+            issueOpen.value = false;
+            notice.value = `已签发：${data.data.name}（到期 ${formatDate(data.data.not_after)}）`;
+        }
         await load();
     } catch (e) {
         error.value = errorMessage(e);
@@ -235,15 +254,24 @@ async function runDeploy() {
     const id = deployCert.value.id;
     const serverId = deployServerId.value;
     try {
+        let response;
         if (deployAction.value === 'deploy') {
-            await api.post(`/admin/certificates/${id}/deploy/${serverId}`, { channel: deployChannel.value });
+            response = await api.post(`/admin/certificates/${id}/deploy/${serverId}`, { channel: deployChannel.value });
             notice.value = '证书已部署';
         } else if (deployAction.value === 'enable') {
-            await api.post(`/admin/certificates/${id}/enable-https/${serverId}`, { tls_verify: enableTlsVerify.value });
-            notice.value = 'HTTPS 已启用并切换 api_url';
+            response = await api.post(`/admin/certificates/${id}/enable-https/${serverId}`, { tls_verify: enableTlsVerify.value });
+            notice.value = 'HTTPS 启用中，请稍候…';
         } else {
-            await api.post(`/admin/certificates/${id}/rotate/${serverId}`);
-            notice.value = '证书轮换完成并通过指纹核验';
+            response = await api.post(`/admin/certificates/${id}/rotate/${serverId}`);
+            notice.value = '证书轮换中，请稍候…';
+        }
+        if (response?.data?.data?.operation_id) {
+            await waitOperation(response.data.data.operation_id);
+            if (deployAction.value === 'enable') {
+                notice.value = 'HTTPS 已启用并切换 api_url';
+            } else if (deployAction.value === 'rotate') {
+                notice.value = '证书轮换完成并通过指纹核验';
+            }
         }
         deployCert.value = null;
         await load();

@@ -76,6 +76,9 @@ class WechatDriver implements PaymentDriver
         if ($timestamp === '' || $nonce === '' || $signature === '') {
             throw new PaymentException('wechat notify missing signature headers');
         }
+        if (! ctype_digit($timestamp) || abs(time() - (int) $timestamp) > 300) {
+            throw new PaymentException('wechat notify timestamp expired');
+        }
         $platformCert = PaymentKeys::orFail((string) ($cfg['platform_cert'] ?? ''), 'WECHAT_PAY_PLATFORM_CERT');
         $message = $timestamp."\n".$nonce."\n".$rawBody."\n";
         $publicKey = openssl_pkey_get_public($platformCert);
@@ -95,6 +98,19 @@ class WechatDriver implements PaymentDriver
         $data = json_decode($plain, true);
         if (! is_array($data)) {
             throw new PaymentException('wechat notify resource decrypt failed');
+        }
+
+        // 校验商户/应用归属与事件类型，防跨商户通知重放（M9）
+        $cfgMch = (string) ($cfg['mch_id'] ?? '');
+        if ($cfgMch !== '' && (string) ($data['mchid'] ?? '') !== $cfgMch) {
+            throw new PaymentException('wechat notify mchid mismatch');
+        }
+        $cfgApp = (string) ($cfg['app_id'] ?? '');
+        if ($cfgApp !== '' && (string) ($data['appid'] ?? '') !== $cfgApp) {
+            throw new PaymentException('wechat notify appid mismatch');
+        }
+        if ((string) ($json['event_type'] ?? '') !== 'TRANSACTION.SUCCESS') {
+            throw new PaymentException('wechat notify event_type is not TRANSACTION.SUCCESS');
         }
 
         $state = (string) ($data['trade_state'] ?? '');

@@ -156,8 +156,11 @@ class AlipayDriver implements PaymentDriver
 
     private function verifyResponse(string $rawBody, array $json, string $publicKey): void
     {
-        if ($publicKey === '' || empty($json['sign'])) {
-            return;
+        if ($publicKey === '') {
+            throw new PaymentException('alipay public key is not configured');
+        }
+        if (empty($json['sign'])) {
+            throw new PaymentException('alipay response signature missing');
         }
         $content = $this->extractNode($rawBody, 'alipay_trade_precreate_response');
         if ($content === null) {

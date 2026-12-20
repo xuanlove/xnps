@@ -12,18 +12,18 @@ return [
     // 失败重试次数（指数退避）
     'http_retries' => 2,
 
-    // 敏感操作（写证书/配置/升级/重启）是否强制 HTTPS（AUDIT M1）
-    // false 时仅写 warning 日志；生产建议 true
-    'require_https' => env('NPS_REQUIRE_HTTPS', false),
+    // 敏感操作（写证书/配置/升级/重启）是否强制 HTTPS（AUDIT M1 / M11）
+    // 默认 true（失败关闭）；本地明文 HTTP 调试需显式 NPS_REQUIRE_HTTPS=false
+    'require_https' => env('NPS_REQUIRE_HTTPS', true),
 
     // ---- 三层同步（DESIGN.md §6.1）----
     // 调度频率固定在 routes/console.php（10s/30s/5min/6h），由常驻
     // `php artisan schedule:work` 驱动；Job 均为一次性且 ShouldBeUnique。
 
-    // /ext/flow 分片总数（DESIGN.md §6.1：16 分片轮转，每 5min 一片）
+    // /ext/flow 分片总数（M5：每 5min 采集全部 shard，保证单 client 5min 采样一次）
     'flow_shards' => 16,
 
-    // flow 采集间隔（秒，每片一次；用于分片号推导）
+    // flow 采集间隔（秒，调度周期）
     'flow_interval' => 300,
 
     // /ext/list 对账分页大小
@@ -37,6 +37,9 @@ return [
 
     // 升级制品下载 token 有效天数（AUDIT L1）
     'artifact_token_days' => 7,
+
+    // nps 出方向下载制品使用的基址（M12；必须 HTTPS 且 nps 容器/主机可达；空=回退 APP_URL）
+    'artifact_download_base_url' => env('NPS_ARTIFACT_BASE_URL', ''),
 
     // ---- 端口池 ----
 
@@ -58,6 +61,12 @@ return [
 
     // 注册赠送余额（分）
     'welcome_credit_cents' => 0,
+
+    // 门户展示给用户的 npc 连接主机（为空时回退到 server.api_url 主机名，M7）
+    'public_bridge_host' => env('NPS_PUBLIC_BRIDGE_HOST', ''),
+
+    // 门户 npc 安装命令/地址（不再硬编码第三方域名，M7）
+    'npc_install_url' => env('NPS_NPC_INSTALL_URL', 'https://github.com/xuanlove/xnps/releases'),
 
     // 审批单过期时间（小时）：submitted 超时未审批自动 expired
     'approval_expire_hours' => 72,

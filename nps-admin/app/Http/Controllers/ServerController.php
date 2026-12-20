@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Jobs\ReconcileServerJob;
 use App\Jobs\SyncVersionJob;
 use App\Models\NpsServer;
 use App\Services\Nps\NpsApiClientFactory;
@@ -40,9 +41,9 @@ class ServerController extends Controller
     }
 
     /**
-     * 注册服务器：立即探活 + 首次全量对账 + 启动同步循环
+     * 注册服务器：探活 + 派发首次全量对账与同步循环（M8：不在请求内同步对账）
      */
-    public function store(Request $request, NpsApiClientFactory $factory, SyncEngine $syncEngine): JsonResponse
+    public function store(Request $request, NpsApiClientFactory $factory): JsonResponse
     {
         $validated = $request->validate([
             'name' => 'required|string|max:64',
@@ -74,15 +75,15 @@ class ServerController extends Controller
             ], 422);
         }
 
-        // 首次全量对账（冷启动导入）
-        $syncEngine->reconcile($server);
+        // 首次全量对账改为队列任务（大实例不再阻塞 Web 请求）
+        ReconcileServerJob::dispatch($server->id)->onQueue('nps-sync');
 
         // 启动同步循环
         SyncVersionJob::dispatch($server->id)->onQueue('nps-sync');
         \App\Jobs\SyncOnlineJob::dispatch($server->id)->onQueue('nps-sync');
         \App\Jobs\SyncFlowJob::dispatch($server->id)->onQueue('nps-sync');
 
-        return response()->json(['data' => $server->fresh()], 201);
+        return response()->json(['data' => $server->fresh(), 'reconcile' => 'queued'], 201);
     }
 
     public function show(NpsServer $server): JsonResponse
@@ -91,10 +92,16 @@ class ServerController extends Controller
     }
 
     /**
-     * 手动触发全量对账
+     * 手动触发全量对账：默认异步入队（M8），?sync=1 可同步执行（小实例/调试）
      */
-    public function sync(NpsServer $server, SyncEngine $syncEngine): JsonResponse
+    public function sync(Request $request, NpsServer $server, SyncEngine $syncEngine): JsonResponse
     {
+        if (! $request->boolean('sync')) {
+            ReconcileServerJob::dispatch($server->id)->onQueue('nps-sync');
+
+            return response()->json(['data' => ['queued' => true]], 202);
+        }
+
         $syncEngine->reconcile($server);
 
         return response()->json([

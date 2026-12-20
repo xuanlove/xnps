@@ -58,11 +58,17 @@ class HostController extends Controller
             'hostchange' => $validated['hostchange'] ?? '',
         ];
 
+        $added = false;
         try {
             $factory->for($client->server)->addHost($params)->orFail('index/addhost');
+            $added = true;
             // L1 回读
             $syncEngine->syncVersion($client->server);
         } catch (NpsException $e) {
+            if ($added) {
+                $this->compensateHost($factory, $client, $validated['host']);
+            }
+
             return response()->json(['error' => $e->getMessage()], 502);
         }
 
@@ -72,6 +78,39 @@ class HostController extends Controller
             ->orderByDesc('remote_id')->first();
 
         return response()->json(['data' => $host], 201);
+    }
+
+    /**
+     * 回读失败时尽力删除远端半成品 host，避免孤儿资源（M6）
+     */
+    private function compensateHost(NpsApiClientFactory $factory, NpsClient $client, string $hostName): void
+    {
+        try {
+            $api = $factory->for($client->server);
+            $cursor = 0;
+            for ($page = 0; $page < 200; $page++) {
+                $resp = $api->extList('host', $cursor, 500);
+                if (! $resp->ok) {
+                    return;
+                }
+                $data = (array) $resp->data;
+                foreach ((array) ($data['items'] ?? []) as $item) {
+                    if ((int) ($item['client_id'] ?? 0) === $client->remote_id
+                        && (string) ($item['host'] ?? '') === $hostName) {
+                        $api->delHost((int) $item['id']);
+                        return;
+                    }
+                }
+                $cursor = (int) ($data['next_cursor'] ?? 0);
+                if ($cursor <= 0) {
+                    return;
+                }
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('host compensation failed: '.$e->getMessage(), [
+                'server' => $client->server_id, 'host' => $hostName,
+            ]);
+        }
     }
 
     public function destroy(NpsHost $host, NpsApiClientFactory $factory, SyncEngine $syncEngine): JsonResponse

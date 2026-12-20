@@ -57,4 +57,26 @@ class FlowBatchUpdateTest extends TestCase
             'flow_out' => 44,
         ]);
     }
+
+    public function test_sync_flow_job_collects_all_shards_each_tick(): void
+    {
+        config(['nps.flow_shards' => 4]);
+        $server = NpsServer::create([
+            'name' => 'flow-shards',
+            'api_url' => 'http://nps.test',
+            'auth_key' => 'test-auth-key',
+            'bridge_type' => 'tcp',
+            'bridge_port' => 8024,
+            'status' => 'active',
+        ]);
+
+        $engine = \Mockery::mock(SyncEngine::class);
+        $engine->shouldReceive('syncFlow')
+            ->times(4)
+            ->withArgs(fn ($s, $shard, $total) => $s->id === $server->id && $total === 4)
+            ->andReturn('ok');
+
+        (new \App\Jobs\SyncFlowJob($server->id))->handle($engine);
+        $this->assertTrue(true);
+    }
 }

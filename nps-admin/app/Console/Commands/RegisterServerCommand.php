@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Jobs\ReconcileServerJob;
 use App\Jobs\SyncFlowJob;
 use App\Jobs\SyncOnlineJob;
 use App\Jobs\SyncVersionJob;
@@ -21,9 +22,10 @@ class RegisterServerCommand extends Command
         {api_url : webapi 基址，如 http://1.2.3.4:8080}
         {auth_key : nps.conf 的 auth_key}
         {--bridge-port=8024 : bridge 端口}
-        {--bridge-type=tcp : bridge 类型 tcp|kcp}';
+        {--bridge-type=tcp : bridge 类型 tcp|kcp}
+        {--sync : 同步执行首次全量对账（默认入队异步，适合大实例）}';
 
-    protected $description = '注册并纳管一台 nps 服务器（探活 + 首次对账 + 启动同步）';
+    protected $description = '注册并纳管一台 nps 服务器（探活 + 派发首次对账 + 启动同步）';
 
     public function handle(NpsApiClientFactory $factory, SyncEngine $syncEngine): int
     {
@@ -67,12 +69,17 @@ class RegisterServerCommand extends Command
             $data['ext_version'] ?? 'none', $data['change_seq'] ?? 0,
         ));
 
-        $this->info('running initial full reconcile...');
-        $syncEngine->reconcile($server);
-        $this->info(sprintf(
-            'reconciled: %d clients, %d tunnels, %d hosts',
-            $server->clients()->count(), $server->tunnels()->count(), $server->hosts()->count(),
-        ));
+        if ($this->option('sync')) {
+            $this->info('running initial full reconcile (sync)...');
+            $syncEngine->reconcile($server);
+            $this->info(sprintf(
+                'reconciled: %d clients, %d tunnels, %d hosts',
+                $server->clients()->count(), $server->tunnels()->count(), $server->hosts()->count(),
+            ));
+        } else {
+            ReconcileServerJob::dispatch($server->id)->onQueue('nps-sync');
+            $this->info('initial reconcile queued (run: php artisan queue:work --queue=nps-sync)');
+        }
 
         SyncVersionJob::dispatch($server->id)->onQueue('nps-sync');
         SyncOnlineJob::dispatch($server->id)->onQueue('nps-sync');
