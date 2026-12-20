@@ -48,6 +48,8 @@ class SyncEngine
             'ext_version' => (string) ($data['ext_version'] ?? ''),
             'change_seq' => $remoteSeq,
             'is_reachable' => true,
+            // 每次成功轮询都刷新 last_synced_at，避免无变更的健康服务器误触发 sync_lag 告警
+            'last_synced_at' => now(),
         ])->saveQuietly();
 
         // 版本回退：nps 进程重启，内存变更日志重置 → 全量对账（DESIGN.md §5.2）
