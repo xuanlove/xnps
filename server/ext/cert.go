@@ -49,14 +49,18 @@ func currentKeyPath() (string, error) {
 // safeConfPath 限制证书/私钥只能位于 nps 的 conf 目录内（AUDIT P2-5），
 // 防止通过 /ext/config 修改路径后读写任意文件。
 func safeConfPath(p, label string) (string, error) {
+	return safeConfPathWithRunPath(common.GetRunPath(), p, label)
+}
+
+func safeConfPathWithRunPath(runPath, p, label string) (string, error) {
 	if !filepath.IsAbs(p) {
-		p = filepath.Join(common.GetRunPath(), p)
+		p = filepath.Join(runPath, p)
 	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	confDir, err := filepath.Abs(filepath.Join(common.GetRunPath(), "conf"))
+	confDir, err := filepath.Abs(filepath.Join(runPath, "conf"))
 	if err != nil {
 		return "", err
 	}
@@ -72,6 +76,39 @@ func safeConfPath(p, label string) (string, error) {
 	}
 	if fi, err := os.Lstat(abs); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("%s must not be a symlink", label)
+	}
+	// 拒绝父目录符号链接逃逸：逐级检查 conf 下路径组件，并校验真实解析路径仍在 conf 内
+	if _, err := os.Stat(confDir); err == nil {
+		parent := filepath.Dir(abs)
+		relParent, err := filepath.Rel(confDir, parent)
+		if err != nil || relParent == ".." || strings.HasPrefix(relParent, ".."+string(os.PathSeparator)) {
+			return "", fmt.Errorf("%s must be under %s", label, confDir)
+		}
+		cur := confDir
+		for _, part := range strings.Split(relParent, string(os.PathSeparator)) {
+			if part == "" || part == "." {
+				continue
+			}
+			cur = filepath.Join(cur, part)
+			fi, err := os.Lstat(cur)
+			if err != nil {
+				if os.IsNotExist(err) {
+					break
+				}
+				return "", err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("%s path must not contain symlink directories", label)
+			}
+		}
+		if realConf, err := filepath.EvalSymlinks(confDir); err == nil {
+			if realParent, err := filepath.EvalSymlinks(parent); err == nil {
+				realRel, err := filepath.Rel(realConf, realParent)
+				if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
+					return "", fmt.Errorf("%s must resolve under %s", label, realConf)
+				}
+			}
+		}
 	}
 
 	return abs, nil

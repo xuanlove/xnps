@@ -2,6 +2,7 @@ package ext
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -33,11 +34,12 @@ const (
 
 // UpgradeRequest 升级请求（DESIGN.md §9 /ext/upgrade POST）
 type UpgradeRequest struct {
-	Mode    string `json:"mode"`    // "inline"（base64 直传）或 "url"（制品库下载）
-	Binary  string `json:"binary"`  // inline 模式：base64 编码的二进制
-	Url     string `json:"url"`     // url 模式：制品下载地址
-	Sha256  string `json:"sha256"`  // 期望 sha256（hex），必填以防传输损坏
-	Version string `json:"version"` // 目标版本号（仅记录）
+	Mode      string `json:"mode"`      // "inline"（base64 直传）或 "url"（制品库下载）
+	Binary    string `json:"binary"`    // inline 模式：base64 编码的二进制
+	Url       string `json:"url"`       // url 模式：制品下载地址
+	Sha256    string `json:"sha256"`    // 期望 sha256（hex），必填以防传输损坏
+	Version   string `json:"version"`   // 目标版本号（仅记录）
+	Signature string `json:"signature"` // 制品 HMAC-SHA256 签名（base64，使用 upgrade_sign_key）
 }
 
 // Upgrade 校验并替换 nps 二进制。
@@ -108,6 +110,10 @@ func Upgrade(req *UpgradeRequest) (map[string]interface{}, error) {
 	if !strings.EqualFold(digest, req.Sha256) {
 		return nil, errors.New("sha256 mismatch")
 	}
+	// 制品签名校验（M2）：仅凭 auth_key 不能伪造升级制品
+	if err = verifyUpgradeSignature(tmp, req.Signature); err != nil {
+		return nil, err
+	}
 	if err = validateBinary(tmp); err != nil {
 		return nil, err
 	}
@@ -150,6 +156,40 @@ func Upgrade(req *UpgradeRequest) (map[string]interface{}, error) {
 	res["backup_path"] = backup
 	res["note"] = "binary replaced, restart required to take effect"
 	return res, nil
+}
+
+// verifyUpgradeSignature 校验制品文件的 HMAC-SHA256 签名（base64）。
+// upgrade_sign_key 未配置时失败关闭，禁止无签名升级。
+func verifyUpgradeSignature(path, signature string) error {
+	key := strings.TrimSpace(beego.AppConfig.String("upgrade_sign_key"))
+	if key == "" {
+		return errors.New("upgrade_sign_key is not configured; signed upgrades are required")
+	}
+
+	return verifyUpgradeSignatureWithKey(path, signature, key)
+}
+
+func verifyUpgradeSignatureWithKey(path, signature, key string) error {
+	if signature == "" {
+		return errors.New("signature is required")
+	}
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil {
+		return fmt.Errorf("invalid signature encoding: %s", err.Error())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	mac := hmac.New(sha256.New, []byte(key))
+	if _, err := io.Copy(mac, f); err != nil {
+		return err
+	}
+	if !hmac.Equal(sig, mac.Sum(nil)) {
+		return errors.New("upgrade signature mismatch")
+	}
+	return nil
 }
 
 // downloadToFile 流式下载到本地文件并返回 sha256（AUDIT P1-5）。

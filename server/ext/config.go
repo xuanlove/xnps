@@ -70,6 +70,7 @@ var confKeys = map[string]confKeyMeta{
 	"allow_local_proxy":          {kind: "bool"},
 	"system_info_display":        {kind: "bool"},
 	"upgrade_allowed_hosts":      {kind: "string"},
+	"upgrade_sign_key":           {kind: "string", sensitive: true},
 }
 
 // ConfEntry 配置读取结果的一条键值

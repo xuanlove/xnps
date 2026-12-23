@@ -201,7 +201,7 @@ async function upload() {
 }
 
 async function waitOperation(operationId) {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 600; i++) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         const { data } = await api.get(`/admin/certificates/operations/${operationId}`);
         const op = data.data || {};

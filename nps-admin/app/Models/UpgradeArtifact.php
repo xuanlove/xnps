@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Storage;
 
 /**
  * 升级制品（DESIGN.md §9.2 自建发布流水线）
@@ -32,7 +33,7 @@ class UpgradeArtifact extends Model
 
     public function absolutePath(): string
     {
-        return storage_path('app/artifacts/'.$this->filename);
+        return Storage::disk('local')->path($this->filename);
     }
 
     public function downloadUrl(): string

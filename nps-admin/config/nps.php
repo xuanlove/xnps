@@ -41,6 +41,14 @@ return [
     // nps 出方向下载制品使用的基址（M12；必须 HTTPS 且 nps 容器/主机可达；空=回退 APP_URL）
     'artifact_download_base_url' => env('NPS_ARTIFACT_BASE_URL', ''),
 
+    // 升级编排（制品签名/单 run 上限）
+    'upgrade' => [
+        // 与 nps.conf upgrade_sign_key 相同的 HMAC 密钥；空=禁用升级（失败关闭）
+        'sign_key' => env('NPS_UPGRADE_SIGN_KEY', ''),
+        // 与队列 worker --timeout 对齐，超过则拒绝启动 run
+        'max_timeout_seconds' => (int) env('NPS_UPGRADE_MAX_TIMEOUT', 7200),
+    ],
+
     // ---- 端口池 ----
 
     // 端口分配预占锁定时长（秒）：超时未确认自动释放

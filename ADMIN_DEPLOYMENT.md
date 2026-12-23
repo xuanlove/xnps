@@ -464,6 +464,7 @@ NPS_SLOW_QUERY_MS=500
 
 1. 上传制品：版本号必须为 `{core}-ext{ext}`（如 `0.26.10-ext0.3.0`），字符限 `[A-Za-z0-9._-]`，≤256MB。
 2. 制品下载 URL 的 token 默认 **7 天过期**（`nps.artifact_token_days`），可在控制台轮换；下载文件流式输出。下载基址可用 `NPS_ARTIFACT_BASE_URL` 单独配置（必须是 nps 主机/容器可达的 HTTPS 地址；为空回退 `APP_URL`，本地 Compose 的 `http://localhost:8000` 不能用于升级）。
+   升级制品还必须签名：Laravel 侧配置 `NPS_UPGRADE_SIGN_KEY`，nps 侧配置相同的 `upgrade_sign_key`（>=16 位随机值）；未配置或签名不匹配时 `/ext/upgrade` 失败关闭。单次 run 预估超时超过 `NPS_UPGRADE_MAX_TIMEOUT`（默认 7200s）会被拒绝，请拆分服务器批次。
 3. nps 侧 `url` 模式仅允许 **HTTPS**、禁止重定向；默认拒绝内网/回环地址。若制品库在内网，需在 nps.conf 显式配置白名单：
    ```ini
    upgrade_allowed_hosts=artifacts.example.com,10.0.0.5

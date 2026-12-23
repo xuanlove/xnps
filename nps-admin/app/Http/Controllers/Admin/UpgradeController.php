@@ -103,6 +103,16 @@ class UpgradeController extends Controller
             'sync' => 'nullable|boolean',
         ]);
 
+        try {
+            $orchestrator->assertReady(
+                $artifact,
+                $validated['server_ids'],
+                (int) ($validated['observe_seconds'] ?? 900),
+            );
+        } catch (\Throwable $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
         if ($request->boolean('sync')) {
             $run = $orchestrator->start(
                 $artifact,

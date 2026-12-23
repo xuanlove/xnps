@@ -82,6 +82,22 @@ if [ -f "$CONF" ]; then
     else
         printf '\nweb_password=%s\n' "$WEB_PASSWORD" >> "$CONF"
     fi
+    if [ -n "${NPS_UPGRADE_SIGN_KEY:-}" ]; then
+        case "$NPS_UPGRADE_SIGN_KEY" in
+            *[!A-Za-z0-9._~-]*)
+                echo "NPS_UPGRADE_SIGN_KEY contains unsupported characters (use letters, digits, . _ ~ -)" >&2
+                exit 1 ;;
+        esac
+        if [ "${#NPS_UPGRADE_SIGN_KEY}" -lt 16 ]; then
+            echo "NPS_UPGRADE_SIGN_KEY is too short (<16)" >&2
+            exit 1
+        fi
+        if grep -qE '^#?upgrade_sign_key *=.*' "$CONF"; then
+            sed -i "s|^#\{0,1\}upgrade_sign_key *=.*|upgrade_sign_key=${NPS_UPGRADE_SIGN_KEY}|" "$CONF"
+        else
+            printf '\nupgrade_sign_key=%s\n' "$NPS_UPGRADE_SIGN_KEY" >> "$CONF"
+        fi
+    fi
     if [ -n "${NPS_WEB_PORT:-}" ]; then
         sed -i "s|^web_port *=.*|web_port = ${NPS_WEB_PORT}|" "$CONF"
     fi

@@ -31,10 +31,9 @@ POST /auth/gettime
 `POST /auth/getauthkey` 仅允许已登录管理员或携带有效签名的请求调用；且必须配置非默认的 16 字节 `auth_crypt_key`，否则返回 `status=0`（默认配置已注释该键）。集中管理端直接持有 `auth_key`，无需调用此接口。
 
 **注意：** nps配置文件中`auth_crypt_key`需为16位随机值（不要使用默认的 `1234567812345678`）
-- 解密密钥长度128
-- 偏移量与密钥相同
-- 补码方式pkcs5padding
-- 解密串编码方式 十六进制
+- 加密算法：AES-128-GCM（AEAD）
+- `crypt_auth_key` 为十六进制编码的 `nonce(12字节) || ciphertext || tag(16字节)`
+- 使用同一 16 字节 `auth_crypt_key` 解密，nonce 取前 12 字节
 
 ## 详细文档
 - **[详见](webapi.md)** (感谢@avengexyz)

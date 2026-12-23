@@ -51,14 +51,14 @@ func (s *AuthController) GetAuthKey() {
 		m["msg"] = "auth_crypt_key is not configured securely"
 		return
 	}
-	b, err := crypt.AesEncrypt([]byte(authKey), []byte(cryptKey))
+	b, err := crypt.AesGcmEncrypt([]byte(authKey), []byte(cryptKey))
 	if err != nil {
 		m["status"] = 0
 		return
 	}
 	m["status"] = 1
 	m["crypt_auth_key"] = hex.EncodeToString(b)
-	m["crypt_type"] = "aes cbc"
+	m["crypt_type"] = "aes-128-gcm"
 }
 
 func (s *AuthController) GetTime() {

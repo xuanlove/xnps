@@ -20,7 +20,10 @@ use Illuminate\Support\Facades\Log;
 class NpsApiClient
 {
     /** @var array<string, int> 按 baseUrl 缓存的时钟偏移（秒） */
+    /** 时钟偏移缓存：api_url => ['offset' => int, 'at' => unix_ts]（TTL 300s） */
     private static array $clockOffsets = [];
+
+    private const CLOCK_OFFSET_TTL = 300;
 
     /**
      * 审计日志脱敏键（大小写不敏感，递归匹配）（AUDIT H1）：
@@ -216,7 +219,10 @@ class NpsApiClient
             && str_starts_with(strtolower((string) $this->server->api_url), 'http://')) {
             $message = "sensitive nps operation over plain HTTP: {$method} {$path}";
             if ((bool) config('nps.require_https')) {
-                return new NpsResponse(ok: false, msg: $message);
+                $denied = new NpsResponse(ok: false, msg: $message);
+                $this->audit($method, $path, $params, null, $denied, microtime(true) - $start);
+
+                return $denied;
             }
             Log::warning($message, ['server' => $this->server->name]);
         }
@@ -288,6 +294,10 @@ class NpsApiClient
         }
 
         $this->audit($method, $path, $params, $json, $result, microtime(true) - $start);
+        // 302 多为签名时钟漂移：清除偏移缓存，下次调用重新校准（审计残留 #8）
+        if ($result->statusCode === 302) {
+            unset(self::$clockOffsets[$this->server->api_url]);
+        }
         // 只有成功响应（2xx）或业务成功才算可达；302 签名失败 / 400 协议不匹配 / 5xx 均视为不可达（M1）
         $reachable = $result->ok
             || ($result->statusCode !== null && $result->statusCode >= 200 && $result->statusCode < 300);
@@ -340,8 +350,9 @@ class NpsApiClient
     private function clockOffset(): int
     {
         $key = $this->server->api_url;
-        if (array_key_exists($key, self::$clockOffsets)) {
-            return self::$clockOffsets[$key];
+        $cached = self::$clockOffsets[$key] ?? null;
+        if (is_array($cached) && (time() - (int) ($cached['at'] ?? 0)) < self::CLOCK_OFFSET_TTL) {
+            return (int) ($cached['offset'] ?? 0);
         }
 
         $offset = 0;
@@ -359,7 +370,7 @@ class NpsApiClient
             ]);
         }
 
-        self::$clockOffsets[$key] = $offset;
+        self::$clockOffsets[$key] = ['offset' => $offset, 'at' => time()];
 
         return $offset;
     }

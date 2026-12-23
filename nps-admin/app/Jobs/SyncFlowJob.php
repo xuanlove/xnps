@@ -25,6 +25,9 @@ class SyncFlowJob implements ShouldQueue, ShouldBeUnique
 
     public int $uniqueFor = 900;
 
+    /** 全分片串行可能耗时较长，与缓存锁 TTL 对齐 */
+    public int $timeout = 1800;
+
     public function __construct(
         public readonly int $serverId,
     ) {}
@@ -47,7 +50,7 @@ class SyncFlowJob implements ShouldQueue, ShouldBeUnique
 
         // 防重叠执行（AUDIT M2）：唯一锁 TTL 到期或手工派发时，
         // 缓存锁保证同一服务器不会并发写计费基线（基线必须串行采样）
-        $lock = Cache::lock("nps-flow:{$this->serverId}", 600);
+        $lock = Cache::lock("nps-flow:{$this->serverId}", 1800);
         try {
             if ($lock->get()) {
                 try {

@@ -16,7 +16,7 @@ abstract class TestCase extends BaseTestCase
         if ($connection === 'sqlite' && $database !== ':memory:') {
             throw new \RuntimeException("Refusing to run tests against non-memory sqlite database: {$database}");
         }
-        if (in_array($connection, ['mysql', 'mariadb'], true) && ! str_contains($database, 'test')) {
+        if (in_array($connection, ['mysql', 'mariadb'], true) && ! str_ends_with($database, '_test') && $database !== 'testing') {
             throw new \RuntimeException("Refusing to run tests against non-test database: {$database}");
         }
     }

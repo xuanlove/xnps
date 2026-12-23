@@ -5,6 +5,7 @@ namespace App\Services\Payments;
 use App\Models\Bill;
 use App\Models\Payment;
 use App\Models\User;
+use App\Services\Monitor\AlertService;
 use App\Services\Portal\BillingService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +19,7 @@ class PaymentService
     public function __construct(
         private readonly PaymentManager $manager,
         private readonly BillingService $billing,
+        private readonly AlertService $alerts,
     ) {}
 
     public function create(User $user, int $amountCents, string $channel, string $subject = '账户充值', ?int $billId = null): Payment
@@ -140,11 +142,24 @@ class PaymentService
                     return false;
                 }
                 if ($bill->status === 'paid') {
-                    // 账单已由其他支付单结清：本单不再入账，置 failed 供对账/退款处理
+                    // 账单已由其他支付单结清：本单不再入账，置 failed 并告警人工退款/对账
                     $locked->update([
                         'status' => Payment::STATUS_FAILED,
                         'notify_payload' => $payload ?: null,
                     ]);
+                    $this->alerts->raise(
+                        null,
+                        'payment_duplicate',
+                        'warning',
+                        "duplicate payment for already paid bill #{$bill->id}: payment #{$locked->id} out_trade_no={$locked->out_trade_no}",
+                        [
+                            'payment_id' => $locked->id,
+                            'bill_id' => $bill->id,
+                            'user_id' => $locked->user_id,
+                            'amount_cents' => $locked->amount_cents,
+                            'transaction_id' => $transactionId,
+                        ],
+                    );
 
                     return false;
                 }

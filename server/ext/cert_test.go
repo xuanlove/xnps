@@ -1,6 +1,7 @@
 package ext
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -24,6 +25,28 @@ func TestSafeConfPath(t *testing.T) {
 		if _, err := safeConfPath(p, "web_cert_file"); err == nil {
 			t.Fatalf("path %s should be rejected", p)
 		}
+	}
+}
+
+func TestSafeConfPathRejectsSymlinkParent(t *testing.T) {
+	root := t.TempDir()
+	conf := filepath.Join(root, "conf")
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(conf, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(conf, "evil")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	if _, err := safeConfPathWithRunPath(root, "conf/server.pem", "web_cert_file"); err != nil {
+		t.Fatalf("normal conf path should be allowed: %v", err)
+	}
+	if _, err := safeConfPathWithRunPath(root, "conf/evil/x.pem", "web_cert_file"); err == nil {
+		t.Fatal("symlink parent path must be rejected")
 	}
 }
 

@@ -8,6 +8,7 @@
 #
 # APP_KEY 必须显式提供（见 README，可用 openssl rand -base64 32 生成）；数据库口令默认值仅用于本地开发。
 # NPS_AUTH_KEY / NPS_WEB_PASSWORD / ADMIN_PASSWORD 未显式设置时自动生成随机值（分别保存在 nps-conf 卷或 init 日志）。
+# 升级需同时配置 NPS_UPGRADE_SIGN_KEY（Laravel 与 nps.conf upgrade_sign_key 一致）与 HTTPS 可达的 NPS_ARTIFACT_BASE_URL。
 
 name: xnps
 
@@ -42,6 +43,7 @@ x-admin-env: &admin-env
   NPS_ALERT_WEBHOOK_URL: ${NPS_ALERT_WEBHOOK_URL:-}
   NPS_SLOW_QUERY_MS: ${NPS_SLOW_QUERY_MS:-500}
   NPS_ARTIFACT_BASE_URL: ${NPS_ARTIFACT_BASE_URL:-}
+  NPS_UPGRADE_SIGN_KEY: ${NPS_UPGRADE_SIGN_KEY:-}
 
 services:
   db:
@@ -70,6 +72,7 @@ services:
     environment:
       NPS_AUTH_KEY: ${NPS_AUTH_KEY:-}
       NPS_WEB_PASSWORD: ${NPS_WEB_PASSWORD:-}
+      NPS_UPGRADE_SIGN_KEY: ${NPS_UPGRADE_SIGN_KEY:-}
     ports:
       - "8080:8080"
       - "8024:8024"

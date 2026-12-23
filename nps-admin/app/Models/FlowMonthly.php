@@ -14,13 +14,14 @@ class FlowMonthly extends Model
 
     protected $fillable = [
         'user_id', 'period', 'used_in', 'used_out',
-        'quota_action', 'quota_action_at',
+        'quota_action', 'quota_action_at', 'quota_restored_at',
     ];
 
     protected $casts = [
         'used_in' => 'integer',
         'used_out' => 'integer',
         'quota_action_at' => 'datetime',
+        'quota_restored_at' => 'datetime',
     ];
 
     public function user(): BelongsTo

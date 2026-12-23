@@ -47,6 +47,11 @@ class UpgradeRunJob implements ShouldQueue
         }
 
         try {
+            $orchestrator->assertReady(
+                $run->artifact,
+                $run->server_ids,
+                (int) $run->observe_seconds,
+            );
             $finished = $orchestrator->execute(
                 $run,
                 $run->artifact,

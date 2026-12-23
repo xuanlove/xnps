@@ -139,17 +139,19 @@ class ProvisionApprovalJob implements ShouldQueue
         // 幂等第三层：恢复路径——按 (client, mode, target, port) 精确匹配；
         // 自动端口场景必须同时匹配 remark（不能仅凭 target 误认已有隧道，H5）。
         $port = $payload['port'] ?? null;
-        $remark = (string) ($payload['remark'] ?? '');
+        $remark = trim((string) ($payload['remark'] ?? ''));
+        if ($remark === '') {
+            // 空 remark 也生成稳定幂等标记，避免自动端口重试重复建隧道（审计残留 #11）
+            $remark = 'approval-'.substr((string) $approval->operation_key, 0, 8);
+        }
         $existingQuery = NpsTunnel::where('server_id', $client->server_id)
             ->where('client_id', $client->id)
             ->where('mode', $payload['mode'] ?? 'tcp')
             ->where('target', $payload['target'] ?? '');
         if (! empty($port)) {
             $existing = (clone $existingQuery)->where('port', (int) $port)->orderByDesc('remote_id')->first();
-        } elseif ($remark !== '') {
-            $existing = (clone $existingQuery)->where('remark', $remark)->orderByDesc('remote_id')->first();
         } else {
-            $existing = null; // 自动端口且无 remark：不猜测，避免把新申请误标为已开通
+            $existing = (clone $existingQuery)->where('remark', $remark)->orderByDesc('remote_id')->first();
         }
         if ($existing) {
             $this->markProvisioned($approval, $existing);
@@ -160,7 +162,7 @@ class ProvisionApprovalJob implements ShouldQueue
         $tunnel = $provisioning->createTunnel($client, [
             'mode' => $payload['mode'] ?? 'tcp',
             'target' => $payload['target'] ?? '',
-            'remark' => $payload['remark'] ?? '',
+            'remark' => $remark,
             'password' => $payload['password'] ?? '',
             'port' => $payload['port'] ?? null,
         ]);

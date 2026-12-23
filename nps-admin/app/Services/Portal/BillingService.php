@@ -157,6 +157,82 @@ class BillingService
         Log::info("quota exceeded for user {$user->id}: action={$action} used={$monthly->usedBytes()} limit={$limitBytes}");
     }
 
+    /**
+     * 恢复上期 throttle/disable 的客户端：按当前套餐恢复 rate_limit 与启用状态。
+     * 由 RestoreQuotaJob 每小时执行；处理成功的上期记录写入 quota_restored_at 防止重复恢复。
+     */
+    public function restoreExpiredQuota(): int
+    {
+        $currentPeriod = self::currentPeriod();
+        $restored = 0;
+        $rows = FlowMonthly::where('period', '<', $currentPeriod)
+            ->whereIn('quota_action', ['throttle', 'disable'])
+            ->whereNull('quota_restored_at')
+            ->get();
+
+        foreach ($rows as $monthly) {
+            $user = $monthly->user;
+            if (! $user) {
+                $monthly->update(['quota_restored_at' => now()]);
+                continue;
+            }
+            $plan = app(ApprovalService::class)->currentPlan($user);
+            $rate = (int) ($plan?->rate_limit_kb ?? 0);
+            $ok = true;
+            foreach (NpsClient::where('user_id', $user->id)->with('server')->get() as $client) {
+                if (! $client->server?->isActive()) {
+                    continue;
+                }
+                try {
+                    $api = $this->clientFactory->for($client->server);
+                    $edit = $api->editClient($client->remote_id, ['rate_limit' => $rate]);
+                    $ok = $ok && $edit->ok;
+                    if ($monthly->quota_action === 'disable') {
+                        $status = $api->changeClientStatus($client->remote_id, true);
+                        $ok = $ok && $status->ok;
+                    }
+                } catch (\Throwable $e) {
+                    $ok = false;
+                    Log::warning("quota restore failed for client {$client->id}: {$e->getMessage()}");
+                }
+            }
+            if ($ok) {
+                $monthly->update(['quota_restored_at' => now()]);
+                $restored++;
+            }
+        }
+
+        return $restored;
+    }
+
+    /**
+     * 解析指定账期结束时生效的套餐（订阅历史按 started_at 排序）。
+     */
+    private function planForPeriod(User $user, string $period): ?\App\Models\Plan
+    {
+        try {
+            $start = \Carbon\Carbon::createFromFormat('Y-m', $period)->startOfMonth();
+            $end = $start->copy()->endOfMonth();
+        } catch (\Throwable) {
+            return app(ApprovalService::class)->currentPlan($user);
+        }
+
+        $subscription = \App\Models\PlanSubscription::where('user_id', $user->id)
+            ->where('started_at', '<=', $end)
+            ->where(function ($q) use ($start) {
+                $q->whereNull('expires_at')->orWhere('expires_at', '>=', $start);
+            })
+            ->orderByDesc('started_at')
+            ->with('plan')
+            ->first();
+
+        if ($subscription && $subscription->plan) {
+            return $subscription->plan;
+        }
+
+        return app(ApprovalService::class)->currentPlan($user);
+    }
+
     // ------------------------------------------------------------------
     // 月度结算
     // ------------------------------------------------------------------
@@ -176,8 +252,8 @@ class BillingService
             return $existing;
         }
 
-        // currentPlan 返回 Plan 模型（无订阅为 null）
-        $plan = app(ApprovalService::class)->currentPlan($user);
+        // 按账期解析当时生效的套餐，避免补结算/延迟结算使用当前套餐（审计残留 #3）
+        $plan = $this->planForPeriod($user, $period);
 
         $monthly = FlowMonthly::where('user_id', $user->id)->where('period', $period)->first();
         $usedBytes = $monthly?->usedBytes() ?? 0;

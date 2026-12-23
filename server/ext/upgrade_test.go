@@ -1,7 +1,9 @@
 package ext
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"io/ioutil"
 	"net"
@@ -74,6 +76,31 @@ func TestDownloadToFileRejectsPlainHTTP(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "downloaded")
 	if _, err := downloadToFile("http://example.com/nps", path); err == nil {
 		t.Fatal("expected plain http url to be rejected")
+	}
+}
+
+func TestVerifyUpgradeSignature(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "artifact")
+	content := []byte("signed-upgrade-binary-content")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	key := "UpgradeSignKey2026!x"
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write(content)
+	sig := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+
+	if err := verifyUpgradeSignatureWithKey(path, sig, key); err != nil {
+		t.Fatalf("valid signature rejected: %v", err)
+	}
+	if err := verifyUpgradeSignatureWithKey(path, sig, "wrong-key"); err == nil {
+		t.Fatal("wrong key must be rejected")
+	}
+	if err := verifyUpgradeSignatureWithKey(path, "", key); err == nil {
+		t.Fatal("empty signature must be rejected")
+	}
+	if err := verifyUpgradeSignatureWithKey(path, base64.StdEncoding.EncodeToString([]byte("short")), key); err == nil {
+		t.Fatal("malformed signature must be rejected")
 	}
 }
 

@@ -146,6 +146,10 @@ class PaymentTest extends TestCase
         $this->assertFalse($service->markPaid($second, 'MOCK-2'));
         $this->assertSame(Payment::STATUS_FAILED, $second->fresh()->status);
         $this->assertSame('paid', $bill->fresh()->status);
+        $this->assertDatabaseHas('alerts', [
+            'type' => 'payment_duplicate',
+            'status' => 'open',
+        ]);
     }
 
     public function test_alipay_notify_signature_and_amount_validation(): void

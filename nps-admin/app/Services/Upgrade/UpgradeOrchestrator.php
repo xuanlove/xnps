@@ -50,6 +50,7 @@ class UpgradeOrchestrator
         if (empty($serverIds)) {
             throw new \InvalidArgumentException('no target servers');
         }
+        $this->assertReady($artifact, $serverIds, $observeSeconds);
         $canaryServerId ??= $serverIds[0];
 
         $run = UpgradeRun::create([
@@ -69,6 +70,48 @@ class UpgradeOrchestrator
         }
 
         return $this->execute($run, $artifact, $serverIds, $canaryServerId, $observeSeconds);
+    }
+
+    /**
+     * 升级前置校验（M2/M12/H6）：签名密钥、HTTPS 可达下载地址、制品文件、run 规模上限。
+     */
+    public function assertReady(UpgradeArtifact $artifact, array $serverIds, int $observeSeconds): void
+    {
+        if (trim((string) config('nps.upgrade.sign_key')) === '') {
+            throw new \RuntimeException('NPS_UPGRADE_SIGN_KEY is not configured; signed upgrades are required');
+        }
+        $url = $artifact->downloadUrl();
+        if (! str_starts_with(strtolower($url), 'https://')) {
+            throw new \RuntimeException('artifact download URL must be HTTPS reachable from nps; set NPS_ARTIFACT_BASE_URL');
+        }
+        $host = strtolower((string) parse_url($url, PHP_URL_HOST));
+        if (in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true)) {
+            throw new \RuntimeException('artifact download host must be reachable from nps (not loopback); set NPS_ARTIFACT_BASE_URL');
+        }
+        if (! Storage::exists($artifact->filename)) {
+            throw new \RuntimeException('artifact file missing in storage: '.$artifact->filename);
+        }
+        $count = count(array_unique(array_map('intval', $serverIds)));
+        $observe = $count > 1 ? min($observeSeconds, 900) : 0;
+        $estimated = 300 + $count * 300 + $observe;
+        $max = (int) config('nps.upgrade.max_timeout_seconds', 7200);
+        if ($estimated > $max) {
+            throw new \InvalidArgumentException("upgrade run too large: estimated {$estimated}s exceeds max {$max}s; split target servers into smaller runs");
+        }
+    }
+
+    private function signArtifact(UpgradeArtifact $artifact): string
+    {
+        $key = trim((string) config('nps.upgrade.sign_key'));
+        if ($key === '') {
+            throw new \RuntimeException('NPS_UPGRADE_SIGN_KEY is not configured; signed upgrades are required');
+        }
+        $bytes = Storage::get($artifact->filename);
+        if ($bytes === null) {
+            throw new \RuntimeException('artifact file missing in storage: '.$artifact->filename);
+        }
+
+        return base64_encode(hash_hmac('sha256', $bytes, $key, true));
     }
 
     /**
@@ -196,6 +239,7 @@ class UpgradeOrchestrator
             'url' => $artifact->downloadUrl(),
             'sha256' => $artifact->sha256,
             'version' => $artifact->version,
+            'signature' => $this->signArtifact($artifact),
             'restart' => true, // 替换后联动重启
         ]);
         if (! $resp->ok) {
@@ -376,6 +420,7 @@ class UpgradeOrchestrator
             'url' => $oldArtifact->downloadUrl(),
             'sha256' => $oldArtifact->sha256,
             'version' => $oldArtifact->version,
+            'signature' => $this->signArtifact($oldArtifact),
             'restart' => true,
         ]);
         if (! $resp->ok) {

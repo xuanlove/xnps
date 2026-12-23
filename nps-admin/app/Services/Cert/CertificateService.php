@@ -39,7 +39,7 @@ class CertificateService
     {
         $meta = $this->validateAndParse($certPem, $keyPem);
 
-        $cert = Certificate::create([
+        return Certificate::create([
             'name' => $name,
             'domains' => $meta['domains'],
             'cert_pem' => $certPem,
@@ -49,9 +49,6 @@ class CertificateService
             'source' => 'manual',
             'active' => true,
         ]);
-        $this->deactivateSuperseded($cert);
-
-        return $cert;
     }
 
     /**
@@ -59,7 +56,7 @@ class CertificateService
      *
      * @param  string|null  $mode  certd|builtin（空=config nps.acme.mode）
      */
-    public function issueAcme(array $domains, ?NpsServer $server = null, ?string $mode = null, bool $deactivateSuperseded = true): Certificate
+    public function issueAcme(array $domains, ?NpsServer $server = null, ?string $mode = null, bool $deactivateSuperseded = false): Certificate
     {
         $provider = app(AcmeProvider::class);
         [$certPem, $keyPem] = $provider->issue($domains, $server, $mode);
@@ -135,7 +132,7 @@ class CertificateService
      * @param  string  $channel  native|certd
      * @param  bool  $autoRestart  部署后联动重启（滚动重启由编排器逐台控制）
      */
-    public function deploy(NpsServer $server, Certificate $certificate, string $channel = 'native', bool $autoRestart = false): CertificateDeployment
+    public function deploy(NpsServer $server, Certificate $certificate, string $channel = 'native', bool $autoRestart = false, bool $deactivateSuperseded = true): CertificateDeployment
     {
         // 部署记录追加式历史（M4）：每次部署新增一行，保留历史；最新成功记录用于指纹对账
         $deployment = CertificateDeployment::create([
@@ -158,6 +155,9 @@ class CertificateService
                 'deployed_at' => now(),
                 'error' => null,
             ]);
+            if ($deactivateSuperseded) {
+                $this->deactivateSuperseded($certificate);
+            }
         } catch (\Throwable $e) {
             $deployment->update([
                 'status' => 'failed',
@@ -202,6 +202,18 @@ class CertificateService
             )];
         }
 
+        // 对 HTTPS 服务器增加实际 TLS 握手证书校验，避免“文件已换但进程未加载”
+        if (str_starts_with(strtolower((string) $server->api_url), 'https://')) {
+            $livePem = $this->fetchLiveCertPem((string) $server->api_url);
+            if ($livePem === null) {
+                return ['ok' => false, 'remote' => $remote, 'message' => 'live TLS certificate probe failed'];
+            }
+            $expected = $deployment->certificate;
+            if ($expected && $this->normalizePem($livePem) !== $this->normalizePem((string) $expected->cert_pem)) {
+                return ['ok' => false, 'remote' => $remote, 'message' => 'live TLS certificate mismatch (file ok but running process serves old cert?)'];
+            }
+        }
+
         $deployment->update(['status' => 'deployed', 'verified_at' => now()]);
 
         // 指纹恢复一致：自动解决该服务器遗留的 cert_mismatch 告警（M2）
@@ -211,6 +223,46 @@ class CertificateService
             ->update(['status' => Alert::STATUS_RESOLVED, 'resolved_at' => now()]);
 
         return ['ok' => true, 'remote' => $remote, 'message' => 'fingerprint verified'];
+    }
+
+    private function fetchLiveCertPem(string $apiUrl): ?string
+    {
+        $host = (string) parse_url($apiUrl, PHP_URL_HOST);
+        $port = (int) (parse_url($apiUrl, PHP_URL_PORT) ?: 443);
+        if ($host === '') {
+            return null;
+        }
+        $ctx = stream_context_create([
+            'ssl' => [
+                'capture_peer_cert' => true,
+                'verify_peer' => false,
+                'verify_peer_name' => false,
+                'peer_name' => $host,
+                'SNI_enabled' => true,
+            ],
+        ]);
+        $client = @stream_socket_client("ssl://{$host}:{$port}", $errno, $errstr, 5, STREAM_CLIENT_CONNECT, $ctx);
+        if (! $client) {
+            Log::warning('live TLS probe failed', ['host' => $host, 'port' => $port, 'error' => $errstr]);
+
+            return null;
+        }
+        $params = stream_context_get_params($client);
+        fclose($client);
+        $cert = $params['options']['ssl']['peer_certificate'] ?? null;
+        if (! $cert) {
+            return null;
+        }
+        if (! openssl_x509_export($cert, $pem)) {
+            return null;
+        }
+
+        return $pem;
+    }
+
+    private function normalizePem(string $pem): string
+    {
+        return preg_replace('/\s+/', '', $pem) ?? $pem;
     }
 
     /**
@@ -303,6 +355,7 @@ class CertificateService
                 ->get()
                 ->unique('server_id');
             $allDeployed = true;
+            $deployedCount = 0;
             foreach ($deployments as $deployment) {
                 $target = $deployment->server;
                 if (! $target || ! $target->isActive()) {
@@ -310,8 +363,10 @@ class CertificateService
                     continue;
                 }
                 try {
-                    $this->deploy($target, $new, $deployment->channel ?: 'native', true);
+                    // 续期期间不逐台停用旧证书，全部成功后再切换 active（审计残留 #5）
+                    $this->deploy($target, $new, $deployment->channel ?: 'native', true, false);
                     $stats['deployed']++;
+                    $deployedCount++;
                 } catch (\Throwable $e) {
                     $allDeployed = false;
                     $stats['failed']++;
@@ -324,7 +379,11 @@ class CertificateService
             }
             if ($allDeployed) {
                 $cert->update(['active' => false]);
+                $this->deactivateSuperseded($new);
             } else {
+                if ($deployedCount === 0) {
+                    $new->update(['active' => false]);
+                }
                 Log::warning("certificate renew partial: #{$cert->id} kept active because redeploy failed");
             }
         }

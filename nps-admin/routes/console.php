@@ -91,3 +91,8 @@ Schedule::job(new RenewCertificatesJob(), 'nps-sync')
 Schedule::call(function () {
     app(\App\Services\Monitor\MonitoringService::class)->pruneMetrics();
 })->daily()->name('metrics-prune');
+
+// 跨账期配额恢复：上期 throttle/disable 的客户端按当前套餐恢复
+Schedule::job(new \App\Jobs\RestoreQuotaJob(), 'nps-sync')
+    ->hourly()
+    ->name('quota-restore');

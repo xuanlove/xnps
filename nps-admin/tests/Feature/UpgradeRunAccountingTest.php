@@ -8,6 +8,7 @@ use App\Models\UpgradeArtifact;
 use App\Models\UpgradeRun;
 use App\Services\Upgrade\UpgradeOrchestrator;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /**
@@ -77,5 +78,43 @@ class UpgradeRunAccountingTest extends TestCase
         $fresh = $run->fresh();
         $this->assertSame(UpgradeRun::STATUS_FAILED, $fresh->status);
         $this->assertSame('worker timeout', $fresh->summary['error']);
+    }
+
+    public function test_assert_ready_requires_sign_key_https_url_and_limits_run_size(): void
+    {
+        Storage::fake('local');
+        Storage::disk('local')->put('artifacts/signed/nps', 'binary');
+        $artifact = UpgradeArtifact::create([
+            'version' => '0.26.12-ext0.3.0',
+            'channel' => 'stable',
+            'sha256' => str_repeat('c', 64),
+            'filename' => 'artifacts/signed/nps',
+            'size_bytes' => 6,
+            'compatible_core_version' => '0.26.0',
+            'download_token' => 'tok',
+        ]);
+        config([
+            'nps.upgrade.sign_key' => 'UpgradeSignKey2026!x',
+            'nps.upgrade.max_timeout_seconds' => 7200,
+            'nps.artifact_download_base_url' => 'https://artifacts.example.com',
+        ]);
+        $orchestrator = app(UpgradeOrchestrator::class);
+        $orchestrator->assertReady($artifact, [1, 2], 900);
+
+        config(['nps.upgrade.sign_key' => '']);
+        try {
+            $orchestrator->assertReady($artifact, [1, 2], 900);
+            $this->fail('missing sign key must be rejected');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('NPS_UPGRADE_SIGN_KEY', $e->getMessage());
+        }
+
+        config(['nps.upgrade.sign_key' => 'UpgradeSignKey2026!x']);
+        try {
+            $orchestrator->assertReady($artifact, range(1, 25), 900);
+            $this->fail('oversized run must be rejected');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('too large', $e->getMessage());
+        }
     }
 }

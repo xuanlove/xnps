@@ -20,6 +20,7 @@ class Alert extends Model
     public const ALL_TYPES = [
         'unreachable', 'cpu_high', 'mem_high', 'disk_high', 'sync_lag', 'tunnel_down',
         'cert_expiring', 'cert_mismatch', 'cert_renew_failed', 'https_enable_failed', 'upgrade_failed',
+        'payment_duplicate',
     ];
 
     public $timestamps = false;

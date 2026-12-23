@@ -75,7 +75,7 @@ class PaymentController extends Controller
      */
     public function mockPay(Request $request, Payment $payment, PaymentService $service): JsonResponse
     {
-        if (! config('payments.mock_enabled') || app()->environment('production')) {
+        if (! config('payments.mock_enabled') || ! app()->environment(['local', 'testing', 'development'])) {
             return response()->json(['error' => 'mock payment is disabled'], 403);
         }
         if ($payment->user_id !== $request->user()->id || $payment->channel !== Payment::CHANNEL_MOCK) {
